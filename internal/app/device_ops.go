@@ -112,8 +112,11 @@ func (s *StudioService) UpdateDeviceSettings(settings HardwareSettings) (StudioS
 	s.au05Mgr.SetDoublePressWindow(time.Duration(nextDev.DoublePressMs) * time.Millisecond)
 	s.actionEngine.SyncDevicePrefs(nextDev)
 
-	// Step 3: 仅针对实际修改过的硬件 EEPROM 寄存器发送 HID 写指令，避免修改手势手感时误刷硬件。
-	applyErr := s.applyChangedHardwareRegisters(prevDev, nextDev)
+	// Step 3: 仅针对实际修改过的硬件 EEPROM 寄存器发送 HID 写指令；若写入失败则回滚对应字段以允许重试。
+	failed, applyErr := s.applyChangedHardwareRegisters(prevDev, nextDev)
+	if failed.any() {
+		s.revertFailedDevicePrefsLocked(prevDev, nextDev, failed)
+	}
 	s.markDirtyAndBroadcast()
 	if saveErr != nil {
 		return s.GetSnapshot(), saveErr
@@ -150,50 +153,93 @@ func (s *StudioService) applyDevicePrefsLocked(settings HardwareSettings) (confi
 	return prevDev, s.cfg.Device, s.saveConfigLocked()
 }
 
-// applyChangedHardwareRegisters 仅向已连接的 AU05 下发发生实际变化的硬件寄存器写入命令。
-func (s *StudioService) applyChangedHardwareRegisters(prev, next config.DevicePrefs) error {
+type failedHWRegs struct {
+	standby    bool
+	sleep      bool
+	brightness bool
+	ledMode    bool
+	micNR      bool
+}
+
+// any 返回是否至少有一个硬件寄存器写入失败。
+func (f failedHWRegs) any() bool {
+	return f.standby || f.sleep || f.brightness || f.ledMode || f.micNR
+}
+
+// revertFailedDevicePrefsLocked 仅在当前配置仍等于本次写入目标值时回滚失败的硬件寄存器偏好，确保重试可再次触发 HID 写入。
+func (s *StudioService) revertFailedDevicePrefsLocked(prev, next config.DevicePrefs, failed failedHWRegs) {
+	// Step 1: 加锁回滚失败且未被并发修改的寄存器字段并落盘。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reverted := false
+	if failed.standby && s.cfg.Device.StandbySec == next.StandbySec {
+		s.cfg.Device.StandbySec = prev.StandbySec
+		reverted = true
+	}
+	if failed.sleep && s.cfg.Device.SleepSec == next.SleepSec {
+		s.cfg.Device.SleepSec = prev.SleepSec
+		reverted = true
+	}
+	if failed.brightness && s.cfg.Device.LEDBrightness == next.LEDBrightness {
+		s.cfg.Device.LEDBrightness = prev.LEDBrightness
+		reverted = true
+	}
+	if failed.ledMode && s.cfg.Device.LEDMode == next.LEDMode {
+		s.cfg.Device.LEDMode = prev.LEDMode
+		reverted = true
+	}
+	if failed.micNR && s.cfg.Device.MicNRLevel == next.MicNRLevel {
+		s.cfg.Device.MicNRLevel = prev.MicNRLevel
+		reverted = true
+	}
+	if reverted {
+		_ = s.saveConfigLocked()
+	}
+}
+
+// applyChangedHardwareRegisters 仅向已连接的 AU05 下发发生实际变化的硬件寄存器写入命令，并返回失败字段掩码。
+func (s *StudioService) applyChangedHardwareRegisters(prev, next config.DevicePrefs) (failedHWRegs, error) {
 	// Step 1: 设备未连接或 5 项硬件寄存器均未变化时直接零写入返回。
+	var failed failedHWRegs
 	if !s.au05Mgr.State().Connected {
-		return nil
+		return failed, nil
 	}
 	if prev.StandbySec == next.StandbySec &&
 		prev.SleepSec == next.SleepSec &&
 		prev.LEDBrightness == next.LEDBrightness &&
 		prev.LEDMode == next.LEDMode &&
 		prev.MicNRLevel == next.MicNRLevel {
-		return nil
+		return failed, nil
 	}
 
-	// Step 2: 在 3 秒超时内逐项下发已变更的寄存器，记录首个错误。
+	// Step 2: 在 3 秒超时内逐项下发已变更的寄存器，记录首个错误及所有失败项。
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var applyErr error
-	if prev.StandbySec != next.StandbySec {
-		if err := s.au05Mgr.SetStandbySeconds(ctx, next.StandbySec); err != nil && applyErr == nil {
-			applyErr = err
+	recordErr := func(flag *bool, err error) {
+		if err != nil {
+			*flag = true
+			if applyErr == nil {
+				applyErr = err
+			}
 		}
+	}
+	if prev.StandbySec != next.StandbySec {
+		recordErr(&failed.standby, s.au05Mgr.SetStandbySeconds(ctx, next.StandbySec))
 	}
 	if prev.SleepSec != next.SleepSec {
-		if err := s.au05Mgr.SetSleepSeconds(ctx, next.SleepSec); err != nil && applyErr == nil {
-			applyErr = err
-		}
+		recordErr(&failed.sleep, s.au05Mgr.SetSleepSeconds(ctx, next.SleepSec))
 	}
 	if prev.LEDBrightness != next.LEDBrightness {
-		if err := s.au05Mgr.SetBrightness(ctx, next.LEDBrightness); err != nil && applyErr == nil {
-			applyErr = err
-		}
+		recordErr(&failed.brightness, s.au05Mgr.SetBrightness(ctx, next.LEDBrightness))
 	}
 	if prev.LEDMode != next.LEDMode {
-		if err := s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(ledModeCodeToString(next.LEDMode))); err != nil && applyErr == nil {
-			applyErr = err
-		}
+		recordErr(&failed.ledMode, s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(ledModeCodeToString(next.LEDMode))))
 	}
 	if prev.MicNRLevel != next.MicNRLevel {
-		if err := s.au05Mgr.SetNoiseReduction(ctx, next.MicNRLevel); err != nil && applyErr == nil {
-			applyErr = err
-		}
+		recordErr(&failed.micNR, s.au05Mgr.SetNoiseReduction(ctx, next.MicNRLevel))
 	}
-	return applyErr
+	return failed, applyErr
 }
 
 // clampInt 将整数值限制在 [lo, hi] 闭区间内。

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -161,11 +162,17 @@ func (s *StudioService) applyImportedRuntimeSideEffects(
 		hideFn(imported.HideDockOnClose)
 	}
 
-	// Step 2: 同步 AU05 手势判定阈值，并在传输模式变化时立即切换传输驱动。
+	// Step 2: 同步 AU05 手势判定阈值，传输模式变化前先释放 PTT，并重新收敛音频预热与麦克风状态。
 	s.au05Mgr.SetLongPressThreshold(time.Duration(imported.Device.LongPressMs) * time.Millisecond)
 	s.au05Mgr.SetDoublePressWindow(time.Duration(imported.Device.DoublePressMs) * time.Millisecond)
 	nextMode := strings.ToLower(strings.TrimSpace(imported.Device.TransportMode))
 	if nextMode != "" && !strings.EqualFold(nextMode, strings.TrimSpace(prevMode)) {
+		s.actionEngine.ReleaseActivePTT(context.Background())
 		_ = s.au05Mgr.SetMode(au05.TransportMode(nextMode))
 	}
+	s.mu.Lock()
+	s.audioWarmupFailed = false
+	s.mu.Unlock()
+	s.invalidateAudioInputCache()
+	s.syncAudioWarmup(s.au05Mgr.State())
 }

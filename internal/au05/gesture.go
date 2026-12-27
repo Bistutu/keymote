@@ -54,6 +54,7 @@ type pressState struct {
 	pendingSingleDurMs int64
 	pendingSingleLog   uint8
 	pendingSingleSim   bool
+	pendingSingleDueAt time.Time
 	doubleTimer        *time.Timer
 	inSecondTap        bool
 }
@@ -90,6 +91,7 @@ func (g *GestureRecognizer) SetDoublePressEnabled(ctrl ControlID, enabled bool) 
 	if !enabled && st.pendingSingle {
 		st.pendingSingle = false
 		st.pendingSingleGen++
+		st.pendingSingleDueAt = time.Time{}
 		if st.doubleTimer != nil {
 			st.doubleTimer.Stop()
 		}
@@ -248,6 +250,7 @@ func (g *GestureRecognizer) handlePressDownLocked(ctrl ControlID, logicalAction 
 	if st.pendingSingle {
 		st.pendingSingle = false
 		st.pendingSingleGen++
+		st.pendingSingleDueAt = time.Time{}
 		if st.doubleTimer != nil {
 			st.doubleTimer.Stop()
 		}
@@ -321,7 +324,7 @@ func (g *GestureRecognizer) handlePressUpLocked(ctrl ControlID, logicalAction ui
 	durMs := max(held.Milliseconds(), 0)
 	deferSingle := !longFired && held < g.longPressThreshold && !inSecondTap && st.doublePressEnabled && g.doublePressWindow > 0
 	if deferSingle {
-		g.armDoublePressTimerLocked(st, ctrl, durMs, downLogical, downSim)
+		g.armDoublePressTimerLocked(st, ctrl, now, durMs, downLogical, downSim)
 	}
 	g.mu.Unlock()
 
@@ -344,14 +347,15 @@ func (g *GestureRecognizer) handlePressUpLocked(ctrl ControlID, logicalAction ui
 	g.dispatch(InputEvent{Control: ctrl, ControlName: ctrl.String(), Gesture: gesture, LogicalAction: downLogical, DurationMs: durMs, Simulated: downSim, Timestamp: now})
 }
 
-// armDoublePressTimerLocked 在持有 g.mu 时记录待定单击并启动双击等待定时器。
-func (g *GestureRecognizer) armDoublePressTimerLocked(st *pressState, ctrl ControlID, durMs int64, logical uint8, sim bool) {
-	// Step 1: 写入待定单击元数据并递增代次防重入。
+// armDoublePressTimerLocked 在持有 g.mu 时记录待定单击与到期时刻并启动双击等待定时器。
+func (g *GestureRecognizer) armDoublePressTimerLocked(st *pressState, ctrl ControlID, now time.Time, durMs int64, logical uint8, sim bool) {
+	// Step 1: 写入待定单击元数据、到期时间戳并递增代次防重入。
 	st.pendingSingle = true
 	st.pendingSingleGen++
 	st.pendingSingleDurMs = durMs
 	st.pendingSingleLog = logical
 	st.pendingSingleSim = sim
+	st.pendingSingleDueAt = now.Add(g.doublePressWindow)
 	gen := st.pendingSingleGen
 
 	// Step 2: 按测试钩子或复用定时器策略调度双击超时回调。
@@ -387,11 +391,12 @@ func (g *GestureRecognizer) firePendingSingle(ctrl ControlID, expectedGen uint64
 		g.mu.Unlock()
 		return
 	}
-	if !g.lastUpAt[idx].IsZero() && now.Sub(g.lastUpAt[idx]) < g.doublePressWindow {
+	if !st.pendingSingleDueAt.IsZero() && now.Before(st.pendingSingleDueAt) {
 		g.mu.Unlock()
 		return
 	}
 	st.pendingSingle = false
+	st.pendingSingleDueAt = time.Time{}
 	durMs, logical, sim := st.pendingSingleDurMs, st.pendingSingleLog, st.pendingSingleSim
 	g.mu.Unlock()
 
@@ -472,6 +477,7 @@ func (g *GestureRecognizer) Reset() {
 		g.slots[i].longFired = false
 		g.slots[i].pendingSingle = false
 		g.slots[i].pendingSingleGen++
+		g.slots[i].pendingSingleDueAt = time.Time{}
 		g.slots[i].inSecondTap = false
 		g.lastUpAt[i] = time.Time{}
 	}

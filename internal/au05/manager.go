@@ -35,7 +35,9 @@ type DeviceState struct {
 	DeviceSN               string        `json:"deviceSn"`
 	DongleSN               string        `json:"dongleSn"`
 	StandbySeconds         uint32        `json:"standbySeconds"`
+	StandbyRead            bool          `json:"standbyRead,omitempty"`
 	SleepSeconds           uint32        `json:"sleepSeconds"`
+	SleepRead              bool          `json:"sleepRead,omitempty"`
 	NoiseReductionLevel    int           `json:"noiseReductionLevel"`
 	NoiseReductionRaw      []uint8       `json:"noiseReductionRaw,omitempty"`
 	LEDMode                LEDMode       `json:"ledMode"`
@@ -241,11 +243,15 @@ func (m *Manager) Start() error {
 	defer m.lifecycleMu.Unlock()
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errors.New("au05: manager is closed")
+	}
 	if m.started {
 		m.mu.Unlock()
 		return nil
 	}
-	m.started, m.closed, m.paused, m.sleeping = true, false, false, false
+	m.started, m.paused, m.sleeping = true, false, false
 	mode := m.mode
 	m.mu.Unlock()
 	return m.activateModeLocked(mode)

@@ -63,7 +63,7 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 	var unsubs []func()
 	unsubs = append(unsubs, s.au05Mgr.SubscribeInput(s.enqueueHIDInput))
 
-	// Step 2: 订阅 AU05 设备可见状态变化，物理断连立即释放 PTT、瞬时离线宽限释放、同步音频预热并过滤无变化心跳。
+	// Step 2: 订阅 AU05 设备可见状态变化，物理断连立即释放 PTT、瞬时离线宽限释放、仅在连接/在线边沿异步同步音频并过滤无变化心跳。
 	unsubs = append(unsubs, s.au05Mgr.SubscribeState(func(dev au05.DeviceState) {
 		if !dev.Connected {
 			s.cancelOfflinePTTRelease()
@@ -73,13 +73,19 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 		} else {
 			s.cancelOfflinePTTRelease()
 		}
-		s.syncAudioWarmup(dev)
 		key := makeDeviceVisibleKey(dev)
 		s.mu.Lock()
+		audioTransition := !s.hasAudioConnState || s.lastAudioConnected != dev.Connected || s.lastAudioOnline != dev.DeviceOnline
+		s.hasAudioConnState = true
+		s.lastAudioConnected = dev.Connected
+		s.lastAudioOnline = dev.DeviceOnline
 		changed := !s.hasDevKey || s.lastDevKey != key
 		s.hasDevKey = true
 		s.lastDevKey = key
 		s.mu.Unlock()
+		if audioTransition {
+			s.enqueueAudioSync(dev)
+		}
 		if changed {
 			s.requestBroadcast()
 		}
@@ -583,19 +589,46 @@ func HookHandler(s *StudioService) *targets.HookServer {
 	return s.hookSrv
 }
 
+// enqueueAudioSync 将连接/在线边沿非阻塞合流投递到后台维护协程，避免在 HID 派发线程执行 CoreAudio HAL IPC。
+func (s *StudioService) enqueueAudioSync(dev au05.DeviceState) {
+	// Step 1: 优先直接入队；队列已有待处理快照时丢弃旧值并保留最新状态。
+	if s.audioSyncCh == nil {
+		return
+	}
+	select {
+	case s.audioSyncCh <- dev:
+		return
+	default:
+	}
+	select {
+	case <-s.audioSyncCh:
+	default:
+	}
+	select {
+	case s.audioSyncCh <- dev:
+	default:
+	}
+}
+
 // StartService 启动回环 HookServer、后台工作协程、AU05 驱动与事件驱动目标监测。
 func StartService(s *StudioService, ctx context.Context) error {
-	// Step 1: 持有生命周期锁防止重复启动，并初始化工作协程上下文。
+	// Step 1: 持有生命周期锁防止重复启动或复活已关闭/已取消的服务，并初始化工作协程上下文。
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	if s.started {
 		s.mu.Unlock()
 		return nil
 	}
 	needResub := len(s.unsubs) == 0
 	s.started = true
-	s.closed = false
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	s.workerCancel = workerCancel
 	s.mu.Unlock()
@@ -741,11 +774,13 @@ func (s *StudioService) runMaintenanceWorker(workerCtx context.Context) {
 	defer permTick.Stop()
 	defer rolloverTick.Stop()
 
-	// Step 2: 仅在权限尚未齐备时低频检测授权，并在本地日期翻转时刷新前端统计。
+	// Step 2: 仅在权限尚未齐备时低频检测授权，并在异步音频同步或本地日期翻转时更新状态。
 	for {
 		select {
 		case <-workerCtx.Done():
 			return
+		case dev := <-s.audioSyncCh:
+			s.syncAudioWarmup(dev)
 		case <-permTick.C:
 			if !s.lastPermAX.Load() || !s.lastPermIM.Load() {
 				RefreshPermissions(s)

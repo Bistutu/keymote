@@ -314,12 +314,12 @@ func buildHardwareSettings(dev au05.DeviceState, cfgCopy *config.AppConfig) Hard
 		NaturalScroll:     cfgCopy.Device.NaturalScroll,
 	}
 
-	// Step 2: 设备在线时优先覆盖实时回读到的硬件寄存器值。
+	// Step 2: 设备在线时优先覆盖实时回读到的硬件寄存器值（保留合法的 0 禁用值）。
 	if dev.Connected {
-		if dev.StandbySeconds > 0 {
+		if dev.StandbyRead || dev.StandbySeconds > 0 {
 			hwSettings.StandbySec = dev.StandbySeconds
 		}
-		if dev.SleepSeconds > 0 {
+		if dev.SleepRead || dev.SleepSeconds > 0 {
 			hwSettings.SleepSec = dev.SleepSeconds
 		}
 		if dev.NoiseReductionLevel >= 0 {
