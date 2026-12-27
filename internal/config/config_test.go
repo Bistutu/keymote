@@ -758,7 +758,11 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 
 func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Device.DoublePressMs != DefaultDoublePressMs || cfg.Device.ScrollStep != DefaultScrollStep || cfg.Device.NaturalScroll {
+	if cfg.Device.DoublePressMs != DefaultDoublePressMs ||
+		cfg.Device.ScrollStep != DefaultScrollStep ||
+		DefaultSessionSwitchDetents != 3 ||
+		cfg.Device.SessionSwitchDetents != DefaultSessionSwitchDetents ||
+		cfg.Device.NaturalScroll {
 		t.Fatalf("unexpected default gesture/scroll prefs: %+v", cfg.Device)
 	}
 	cfg.Normalize()
@@ -780,10 +784,48 @@ func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
 	cfg.Device.LongPressMs = 9999
 	cfg.Device.DoublePressMs = 50
 	cfg.Device.ScrollStep = 99
+	cfg.Device.SessionSwitchDetents = 0
 	cfg.Device.NaturalScroll = true
 	cfg.Normalize()
-	if cfg.Device.LongPressMs != DefaultLongPressMs || cfg.Device.DoublePressMs != 150 || cfg.Device.ScrollStep != 12 || !cfg.Device.NaturalScroll {
+	if cfg.Device.LongPressMs != DefaultLongPressMs ||
+		cfg.Device.DoublePressMs != 150 ||
+		cfg.Device.ScrollStep != 12 ||
+		cfg.Device.SessionSwitchDetents != DefaultSessionSwitchDetents ||
+		!cfg.Device.NaturalScroll {
 		t.Fatalf("clamping failed: %+v", cfg.Device)
+	}
+	cfg.Device.SessionSwitchDetents = -2
+	cfg.Normalize()
+	if cfg.Device.SessionSwitchDetents != DefaultSessionSwitchDetents {
+		t.Fatalf("expected negative SessionSwitchDetents to reset to %d, got %d", DefaultSessionSwitchDetents, cfg.Device.SessionSwitchDetents)
+	}
+	cfg.Device.SessionSwitchDetents = 20
+	cfg.Normalize()
+	if cfg.Device.SessionSwitchDetents != MaxSessionSwitchDetents {
+		t.Fatalf("expected SessionSwitchDetents=20 to clamp to %d, got %d", MaxSessionSwitchDetents, cfg.Device.SessionSwitchDetents)
+	}
+	for _, valid := range []int{1, 2, 4, 6} {
+		cfg.Device.SessionSwitchDetents = valid
+		cfg.Normalize()
+		if cfg.Device.SessionSwitchDetents != valid {
+			t.Fatalf("expected valid SessionSwitchDetents=%d to persist untouched, got %d", valid, cfg.Device.SessionSwitchDetents)
+		}
+	}
+
+	// Orphaned DoubleTarget auto-heals when ShortTarget == LongTarget && DoubleTarget != ShortTarget.
+	cfg.Layers[1].Keys[1].ShortTarget = ""
+	cfg.Layers[1].Keys[1].LongTarget = ""
+	cfg.Layers[1].Keys[1].DoubleTarget = "codex"
+	cfg.Normalize()
+	if got := cfg.Layers[1].Keys[1].DoubleTarget; got != "" {
+		t.Fatalf("expected orphaned DoubleTarget cleared when follow-active, got %q", got)
+	}
+	cfg.Layers[1].Keys[1].ShortTarget = " antigravity "
+	cfg.Layers[1].Keys[1].LongTarget = "antigravity"
+	cfg.Layers[1].Keys[1].DoubleTarget = "codex"
+	cfg.Normalize()
+	if k := cfg.Layers[1].Keys[1]; k.ShortTarget != "antigravity" || k.LongTarget != "antigravity" || k.DoubleTarget != "" {
+		t.Fatalf("expected orphaned DoubleTarget cleared and targets trimmed, got %+v", k)
 	}
 
 	// ValidateShortcutKeys rejects bare modifiers, duplicates, and unknown keys.

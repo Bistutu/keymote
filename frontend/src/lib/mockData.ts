@@ -697,6 +697,7 @@ function buildDefaultMockDevice(): DeviceInfo {
       longPressMs: 450,
       doublePressMs: 260,
       scrollStep: 3,
+      sessionSwitchDetents: 3,
       naturalScroll: false,
     },
     pressedControls: [],

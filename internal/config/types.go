@@ -8,7 +8,10 @@ const (
 	DefaultHookPort       = 17865
 	DefaultLongPressMs    = 450
 	DefaultDoublePressMs  = 260
-	DefaultScrollStep     = 3
+	DefaultScrollStep           = 3
+	DefaultSessionSwitchDetents = 3
+	MinSessionSwitchDetents     = 1
+	MaxSessionSwitchDetents     = 8
 	DefaultPTTDelayMs             = 260
 	DefaultPTTReleaseDelayMs      = 320
 	MaxPTTReleaseDelayMs          = 1500
@@ -180,8 +183,9 @@ type DevicePrefs struct {
 	TransportMode string `json:"transportMode"` // auto | hardware | virtual
 	LongPressMs   int    `json:"longPressMs"`
 	DoublePressMs int    `json:"doublePressMs,omitempty"`
-	ScrollStep    int    `json:"scrollStep,omitempty"`
-	NaturalScroll bool   `json:"naturalScroll,omitempty"`
+	ScrollStep           int    `json:"scrollStep,omitempty"`
+	SessionSwitchDetents int    `json:"sessionSwitchDetents,omitempty"`
+	NaturalScroll        bool   `json:"naturalScroll,omitempty"`
 	StandbySec    uint32 `json:"standbySec"`
 	SleepSec      uint32 `json:"sleepSec"`
 	LEDMode       uint8  `json:"ledMode"`       // 0=working, 1=always_on, 2=always_off

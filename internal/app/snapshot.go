@@ -310,8 +310,9 @@ func buildHardwareSettings(dev au05.DeviceState, cfgCopy *config.AppConfig) Hard
 		LEDBrightness:     int(cfgCopy.Device.LEDBrightness),
 		LongPressMs:       cfgCopy.Device.LongPressMs,
 		DoublePressMs:     cfgCopy.Device.DoublePressMs,
-		ScrollStep:        cfgCopy.Device.ScrollStep,
-		NaturalScroll:     cfgCopy.Device.NaturalScroll,
+		ScrollStep:           cfgCopy.Device.ScrollStep,
+		SessionSwitchDetents: cfgCopy.Device.SessionSwitchDetents,
+		NaturalScroll:        cfgCopy.Device.NaturalScroll,
 	}
 
 	// Step 2: 设备在线时优先覆盖实时回读到的硬件寄存器值（保留合法的 0 禁用值）。

@@ -13,6 +13,16 @@ import {
   type UsageStats,
 } from "../types/studio.ts";
 
+export const DEFAULT_SESSION_SWITCH_DETENTS = 3;
+
+export const SESSION_SWITCH_DETENTS_OPTIONS: { value: number; label: string }[] = [
+  { value: 1, label: "高 · 每 1 格切换" },
+  { value: 2, label: "较高 · 每 2 格切换" },
+  { value: 3, label: "标准 · 每 3 格切换（推荐）" },
+  { value: 4, label: "低 · 每 4 格切换" },
+  { value: 6, label: "极低 · 每 6 格切换" },
+];
+
 const TRIGGER_LABELS: Record<string, string> = {
   right_opt: "右 Option",
   left_opt: "左 Option",
@@ -144,6 +154,15 @@ export function resolveKeyPreviewClient(
       sublabel: dblLabel,
       actionId: slot.short,
       tone: "neutral",
+    };
+  }
+
+  if (slot.short === "focus" && slot.targetOverride) {
+    return {
+      label: slot.label || slot.targetOverride,
+      sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
+      actionId: slot.short,
+      tone: "accent",
     };
   }
 

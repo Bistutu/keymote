@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { formatDeviceStatusPill } from "../lib/studioHelpers";
+import {
+  DEFAULT_SESSION_SWITCH_DETENTS,
+  SESSION_SWITCH_DETENTS_OPTIONS,
+  formatDeviceStatusPill,
+} from "../lib/studioHelpers";
 import {
   getStatusMeta,
   type AgentStatus,
@@ -262,6 +266,7 @@ const hwForm = reactive<HardwareSettings>({
   longPressMs: 450,
   doublePressMs: 260,
   scrollStep: 3,
+  sessionSwitchDetents: DEFAULT_SESSION_SWITCH_DETENTS,
   naturalScroll: false,
 });
 
@@ -280,6 +285,10 @@ function syncHardwareFormFromState(s: HardwareSettings) {
     longPressMs: s.longPressMs && s.longPressMs > 0 ? s.longPressMs : 450,
     doublePressMs: s.doublePressMs && s.doublePressMs > 0 ? s.doublePressMs : 260,
     scrollStep: s.scrollStep && s.scrollStep > 0 ? s.scrollStep : 3,
+    sessionSwitchDetents:
+      s.sessionSwitchDetents && s.sessionSwitchDetents > 0
+        ? s.sessionSwitchDetents
+        : DEFAULT_SESSION_SWITCH_DETENTS,
     naturalScroll: Boolean(s.naturalScroll),
   };
 
@@ -315,6 +324,7 @@ function buildHardwarePayload(): HardwareSettings {
     longPressMs: Number(hwForm.longPressMs ?? 450),
     doublePressMs: Number(hwForm.doublePressMs ?? 260),
     scrollStep: Number(hwForm.scrollStep ?? 3),
+    sessionSwitchDetents: Number(hwForm.sessionSwitchDetents ?? DEFAULT_SESSION_SWITCH_DETENTS),
     naturalScroll: Boolean(hwForm.naturalScroll),
   };
 }
@@ -340,6 +350,7 @@ function updateGestureFeel(patch: Partial<HardwareSettings>) {
     longPressMs: Number(hwForm.longPressMs ?? 450),
     doublePressMs: Number(hwForm.doublePressMs ?? 260),
     scrollStep: Number(hwForm.scrollStep ?? 3),
+    sessionSwitchDetents: Number(hwForm.sessionSwitchDetents ?? DEFAULT_SESSION_SWITCH_DETENTS),
     naturalScroll: Boolean(hwForm.naturalScroll),
   });
 }
@@ -971,6 +982,20 @@ onUnmounted(() => {
                 :model-value="hwForm.scrollStep ?? 3"
                 :options="scrollStepOptions"
                 @update:model-value="updateGestureFeel({ scrollStep: Number($event) })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">会话切换灵敏度</div>
+                <div class="meso-row-sub">旋钮切上下会话时，转动几格切换一次</div>
+              </div>
+              <MacSelect
+                test-id="hw-session-switch-detents-select"
+                aria-label="会话切换灵敏度"
+                :model-value="hwForm.sessionSwitchDetents ?? DEFAULT_SESSION_SWITCH_DETENTS"
+                :options="SESSION_SWITCH_DETENTS_OPTIONS"
+                @update:model-value="updateGestureFeel({ sessionSwitchDetents: Number($event) })"
               />
             </div>
 

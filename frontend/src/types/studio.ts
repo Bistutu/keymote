@@ -225,6 +225,7 @@ export interface HardwareSettings {
   longPressMs?: number;
   doublePressMs?: number;
   scrollStep?: number;
+  sessionSwitchDetents?: number;
   naturalScroll?: boolean;
 }
 

@@ -2194,11 +2194,11 @@ func TestWaitingApprovalPreviewShowsAppendSendAndConcurrentUpBeforeStart(t *test
 
 	// Step 2: 模拟 GestureDown 释放锁后、startPTT 尚未执行前就到达 GestureUp。
 	mock.ResetCalls()
-	_, _, kind, targetOverride, tok := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_, _, kind, targetOverride, tok := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown}, false)
 	if kind != pttEdgeStart || tok == 0 {
 		t.Fatalf("expected pttEdgeStart with nonzero token, got kind=%v tok=%d", kind, tok)
 	}
-	_, _, upKind, _, _ := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	_, _, upKind, _, _ := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp}, false)
 	if upKind != pttEdgeSwallow {
 		t.Fatalf("expected pttEdgeSwallow for pre-start GestureUp, got %v", upKind)
 	}
@@ -2291,5 +2291,202 @@ func TestUpdateLayersWithActiveAndResetExtraLayers(t *testing.T) {
 	def0 := config.DefaultLayers()[0]
 	if got4.ID != "my-custom-5" || got4.Name != "自定义五" || got4.Knob.CW != def0.Knob.CW || got4.Knob.DoublePress != def0.Knob.DoublePress {
 		t.Fatalf("ResetLayer(4) did not fall back to defaults[0] preserving ID/Name: got=%+v wantKnob=%+v", got4, def0.Knob)
+	}
+}
+
+func TestSessionSwitchRotarySensitivity(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mgr.HandleFrontmostApp(mock.Frontmost)
+
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, time.UTC)
+	eng.nowFn = func() time.Time { return now }
+
+	if err := eng.ApplyKeymapPreset(config.PresetK3ModeSwitch); err != nil {
+		t.Fatalf("ApplyKeymapPreset: %v", err)
+	}
+
+	// 1. Scroll rotary events on Layer 0 are NEVER divided.
+	mock.ResetCalls()
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e == nil || e.ActionID != targets.ActionScrollDown {
+		t.Fatalf("scroll_down must fire on 1st detent, got %+v", e)
+	}
+
+	// 2. Switch to Session mode (Layer 1). Default SessionSwitchDetents = 3.
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer(1): %v", err)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected 1st CW absorbed, got %+v", e)
+	}
+	now = now.Add(100 * time.Millisecond)
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected 2nd CW absorbed, got %+v", e)
+	}
+	now = now.Add(100 * time.Millisecond)
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e == nil || e.ActionID != targets.ActionNextSession {
+		t.Fatalf("expected 3rd CW to fire next_session, got %+v", e)
+	}
+
+	// 3. Direction reversal resets accumulator.
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected CW #1 absorbed, got %+v", e)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected CW #2 absorbed, got %+v", e)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW}); e != nil {
+		t.Fatalf("expected CCW #1 absorbed after direction flip, got %+v", e)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW}); e != nil {
+		t.Fatalf("expected CCW #2 absorbed, got %+v", e)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW}); e == nil || e.ActionID != targets.ActionPrevSession {
+		t.Fatalf("expected CCW #3 to fire prev_session, got %+v", e)
+	}
+
+	// 4. Idle timeout (>1200ms) resets accumulator.
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected CW #1 absorbed, got %+v", e)
+	}
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected CW #2 absorbed, got %+v", e)
+	}
+	now = now.Add(1500 * time.Millisecond)
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected idle reset to absorb CW #1 again, got %+v", e)
+	}
+
+	// 5. Layer switch resets accumulator.
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected CW #2 absorbed before layer switch, got %+v", e)
+	}
+	_ = eng.SetActiveLayer(0)
+	_ = eng.SetActiveLayer(1)
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+		t.Fatalf("expected layer switch reset to absorb CW #1, got %+v", e)
+	}
+
+	// 6. bypassRotaryDivider fires immediately even at threshold 3.
+	if e := eng.HandleInputEventWithParams(
+		ctx,
+		au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW},
+		map[string]any{"bypassRotaryDivider": true},
+	); e == nil || e.ActionID != targets.ActionNextSession {
+		t.Fatalf("expected bypassRotaryDivider to fire immediately, got %+v", e)
+	}
+
+	// 7. Non-rotary binding of next_session (e.g. button double press) fires 1:1.
+	_ = eng.SetActiveLayer(0)
+	if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress}); e == nil || e.ActionID != targets.ActionNextSession {
+		t.Fatalf("expected non-rotary double_press next_session to fire immediately, got %+v", e)
+	}
+
+	// 8. Live SyncDevicePrefs updates across 1, 2, 4, 6 and clamps >8 to 8.
+	_ = eng.SetActiveLayer(1)
+	for _, tc := range []struct {
+		input int
+		want  int
+	}{
+		{1, 1},
+		{2, 2},
+		{4, 4},
+		{6, 6},
+		{20, 8},
+		{0, config.DefaultSessionSwitchDetents},
+	} {
+		prefs := config.DefaultConfig().Device
+		prefs.SessionSwitchDetents = tc.input
+		eng.SyncDevicePrefs(prefs)
+		for i := 1; i < tc.want; i++ {
+			if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e != nil {
+				t.Fatalf("input=%d want=%d tick %d should be absorbed, got %+v", tc.input, tc.want, i, e)
+			}
+		}
+		if e := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}); e == nil || e.ActionID != targets.ActionNextSession {
+			t.Fatalf("input=%d want=%d tick %d should fire next_session, got %+v", tc.input, tc.want, tc.want, e)
+		}
+	}
+}
+
+func TestKeySlotDoubleTargetInheritanceAndStaleLabelHealing(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	_ = mgr.SetLockedTarget("antigravity")
+
+	// 1. Curated labels on Layer 1 ("Antigravity", "Codex", "快捷切换") remain intact.
+	if p := eng.ResolveKeyPreview(1, 0); p.Label != "Antigravity" {
+		t.Fatalf("expected Layer 1 K1 label Antigravity, got %+v", p)
+	}
+	if p := eng.ResolveKeyPreview(1, 1); p.Label != "Codex" {
+		t.Fatalf("expected Layer 1 K2 label Codex, got %+v", p)
+	}
+	if p := eng.ResolveKeyPreview(1, 2); p.Label != "快捷切换" {
+		t.Fatalf("expected Layer 1 K3 label 快捷切换, got %+v", p)
+	}
+
+	// 2. Stale "Codex" label heals for send+follow, focus+follow, and focus+antigravity.
+	layers := eng.Layers()
+	layers[1].Keys[1].Short = string(targets.ActionSend)
+	layers[1].Keys[1].Double = string(targets.ActionApprove)
+	layers[1].Keys[1].ShortTarget = ""
+	layers[1].Keys[1].LongTarget = ""
+	layers[1].Keys[1].DoubleTarget = ""
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers: %v", err)
+	}
+	if p := eng.ResolveKeyPreview(1, 1); p.Label != "发送" {
+		t.Fatalf("expected stale Codex label healed to 发送 for send+follow, got %+v", p)
+	}
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer(1): %v", err)
+	}
+	dblFollow := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	if dblFollow == nil || !dblFollow.OK || dblFollow.TargetID != "antigravity" {
+		t.Fatalf("expected double_press with empty DoubleTarget/ShortTarget to follow antigravity, got %+v", dblFollow)
+	}
+
+	layers = eng.Layers()
+	layers[1].Keys[1].Short = string(targets.ActionFocus)
+	layers[1].Keys[1].ShortTarget = ""
+	layers[1].Keys[1].LongTarget = ""
+	layers[1].Keys[1].DoubleTarget = ""
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers focus+follow: %v", err)
+	}
+	if p := eng.ResolveKeyPreview(1, 1); p.Label != "显示/切回" {
+		t.Fatalf("expected stale Codex label healed to 显示/切回 for focus+follow, got %+v", p)
+	}
+
+	// 3. focus+antigravity shows Antigravity and double_press inherits ShortTarget="antigravity".
+	layers = eng.Layers()
+	layers[1].Keys[1].Short = string(targets.ActionFocus)
+	layers[1].Keys[1].ShortTarget = "antigravity"
+	layers[1].Keys[1].LongTarget = "antigravity"
+	layers[1].Keys[1].DoubleTarget = ""
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers focus+antigravity: %v", err)
+	}
+	if p := eng.ResolveKeyPreview(1, 1); p.Label != "Antigravity" {
+		t.Fatalf("expected stale Codex label updated to Antigravity for focus+antigravity, got %+v", p)
+	}
+	_ = mgr.SetLockedTarget("codex")
+	dblInherit := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	if dblInherit == nil || !dblInherit.OK || dblInherit.TargetID != "antigravity" {
+		t.Fatalf("expected double_press to inherit ShortTarget=antigravity even when locked to codex, got %+v", dblInherit)
+	}
+
+	// 4. Stale PTT label heals when action is switched away from push_to_talk.
+	layers = eng.Layers()
+	layers[1].Keys[1].Mode = config.KeyModeTapHold
+	layers[1].Keys[1].Label = "按住说话 (豆包)"
+	layers[1].Keys[1].Short = string(targets.ActionSend)
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers stale PTT label: %v", err)
+	}
+	if p := eng.ResolveKeyPreview(1, 1); p.Label != "发送" {
+		t.Fatalf("expected stale 按住说话 label healed to 发送, got %+v", p)
 	}
 }

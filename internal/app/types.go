@@ -27,8 +27,9 @@ type HardwareSettings struct {
 	LEDBrightness     int    `json:"ledBrightness"` // 0..100
 	LongPressMs       int    `json:"longPressMs,omitempty"`
 	DoublePressMs     int    `json:"doublePressMs,omitempty"`
-	ScrollStep        int    `json:"scrollStep,omitempty"`
-	NaturalScroll     bool   `json:"naturalScroll,omitempty"`
+	ScrollStep           int    `json:"scrollStep,omitempty"`
+	SessionSwitchDetents int    `json:"sessionSwitchDetents,omitempty"`
+	NaturalScroll        bool   `json:"naturalScroll,omitempty"`
 }
 
 // DeviceSnapshot 描述前端展示的 AU05 实体硬件或虚拟模拟器实时状态。
