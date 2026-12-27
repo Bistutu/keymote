@@ -5,6 +5,7 @@ import type {
   ControlIndex,
   CustomProfileInput,
   GestureKind,
+  HUDPosition,
   HardwareSettings,
   LayerConfig,
   PTTConfig,
@@ -27,6 +28,8 @@ export interface StudioBridge {
   setHideDockOnClose(hide: boolean): Promise<StudioState>;
   setReducedMotion(enabled: boolean): Promise<StudioState>;
   setShowHud(enabled: boolean): Promise<StudioState>;
+  setHudPosition(position: HUDPosition): Promise<StudioState>;
+  previewHud(): Promise<StudioState>;
   dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
   setAutoJumpOnKey(enabled: boolean): Promise<StudioState>;

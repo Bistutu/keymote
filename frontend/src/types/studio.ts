@@ -10,6 +10,8 @@ export type ThemeMode = "system" | "light" | "dark";
 
 export type WindowStyle = "solid" | "glass" | "translucent";
 
+export type HUDPosition = "notch" | "top" | "bottom";
+
 export type RoutingMode = "auto_follow" | "locked";
 
 export type KeyMode = "tap_hold" | "push_to_talk";
@@ -318,6 +320,7 @@ export interface StudioState {
   hideDockOnClose?: boolean;
   reducedMotion: boolean;
   showHud: boolean;
+  hudPosition?: HUDPosition;
   onboardingDismissed: boolean;
   routingMode: RoutingMode;
   autoJumpOnKey?: boolean;

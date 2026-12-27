@@ -240,6 +240,7 @@ export interface StudioState {
   hideDockOnClose: boolean;
   reducedMotion: boolean;
   showHud: boolean;
+  hudPosition: string;
   onboardingDismissed: boolean;
   routingMode: RoutingMode;
   autoJumpOnKey: boolean;
@@ -332,6 +333,8 @@ export const StudioService = {
   openSystemSettings: bind<[string], void>("StudioService.OpenSystemSettings", (pane: string) => [pane]),
   /** Ping 验证前端与 Go 后端的 RPC 连通性。 */
   ping: bind<[string], string>("StudioService.Ping", (message: string) => [message]),
+  /** PreviewHUD 立即以当前激活的功能层发送一次原生富 HUD 预览，供用户在设置页实时检验显示位置。 */
+  previewHUD: bind<[], StudioState>("StudioService.PreviewHUD", () => []),
   /** ReconnectDevice 重新连接当前 AU05 传输并刷新设备遥测与虚拟参数。 */
   reconnectDevice: bind<[], StudioState>("StudioService.ReconnectDevice", () => []),
   /** RequestAccessibility 触发 macOS 辅助功能系统授权提示并即时刷新权限状态。 */
@@ -354,6 +357,8 @@ export const StudioService = {
   selectAU05AudioInput: bind<[], StudioState>("StudioService.SelectAU05AudioInput", () => []),
   /** SetAutoJumpOnKey 切换按键时是否自动跳转到目标 AI 应用（false 为默认全局前景模式）。 */
   setAutoJumpOnKey: bind<[boolean], StudioState>("StudioService.SetAutoJumpOnKey", (enabled: boolean) => [enabled]),
+  /** SetHUDPosition 更新并持久化切层与锁定浮层 HUD 显示位置（"notch" | "top" | "bottom"）。 */
+  setHUDPosition: bind<[string], StudioState>("StudioService.SetHUDPosition", (position: string) => [position]),
   /** SetHideDockOnClose 更新并持久化“关闭窗口时隐藏程序坞图标”开关。 */
   setHideDockOnClose: bind<[boolean], StudioState>("StudioService.SetHideDockOnClose", (hide: boolean) => [hide]),
   /** SetLayer 切换当前激活的功能层（0..N-1），窗口隐藏时可选弹出轻提示。 */

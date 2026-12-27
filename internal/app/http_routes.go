@@ -34,12 +34,14 @@ func (bc *bridgeContext) registerCoreRoutes(mux *http.ServeMux) {
 
 // registerPrefsAndConfigRoutes 注册外观主题、窗口样式、引导状态与配置导入导出路由。
 func (bc *bridgeContext) registerPrefsAndConfigRoutes(mux *http.ServeMux) {
-	// Step 1: 注册主题、窗口材质、Dock 隐藏、减弱动态与 HUD 开关路由。
+	// Step 1: 注册主题、窗口材质、Dock 隐藏、减弱动态与 HUD 开关/位置/预览路由。
 	mux.HandleFunc("/api/theme", bc.handleSetTheme)
 	mux.HandleFunc("/api/window-style", bc.handleSetWindowStyle)
 	mux.HandleFunc("/api/hide-dock-on-close", bc.handleSetHideDock)
 	mux.HandleFunc("/api/reduced-motion", bc.handleSetReducedMotion)
 	mux.HandleFunc("/api/show-hud", bc.handleSetShowHUD)
+	mux.HandleFunc("/api/hud-position", bc.handleSetHUDPosition)
+	mux.HandleFunc("/api/hud/preview", bc.handlePreviewHUD)
 
 	// Step 2: 注册引导页关闭与 JSON 配置导入导出路由。
 	mux.HandleFunc("/api/onboarding/dismiss", bc.handleDismissOnboarding)
@@ -240,6 +242,34 @@ func (bc *bridgeContext) handleSetShowHUD(w http.ResponseWriter, r *http.Request
 		return
 	}
 	st, err := bc.svc.SetShowHUD(req.Enabled)
+	writeStateOrErr(w, st, err)
+}
+
+// handleSetHUDPosition 更新浮层 HUD 显示位置，兼容 position 与 hudPosition 字段。
+func (bc *bridgeContext) handleSetHUDPosition(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 解码位置字段并兼容 position / hudPosition 别名。
+	var req struct {
+		Position    string `json:"position"`
+		HUDPosition string `json:"hudPosition"`
+	}
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	pos := req.Position
+	if pos == "" {
+		pos = req.HUDPosition
+	}
+	// Step 2: 写入 HUD 位置配置并返回最新状态。
+	st, err := bc.svc.SetHUDPosition(pos)
+	writeStateOrErr(w, st, err)
+}
+
+// handlePreviewHUD 立即触发一次原生富 HUD 预览并返回最新状态。
+func (bc *bridgeContext) handlePreviewHUD(w http.ResponseWriter, r *http.Request) {
+	if !requireBridgeMethod(w, r, http.MethodPost) {
+		return
+	}
+	st, err := bc.svc.PreviewHUD()
 	writeStateOrErr(w, st, err)
 }
 

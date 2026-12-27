@@ -1126,3 +1126,88 @@ func TestPTTAutoSelectAU05MicConfig(t *testing.T) {
 		t.Fatal("expected AutoSelectAU05Mic=true persisted across Save()/Load()")
 	}
 }
+
+func TestHUDPositionDefaultsNormalizationAndPersistence(t *testing.T) {
+	def := DefaultConfig()
+	if def.HUDPosition != HUDPositionNotch {
+		t.Fatalf("expected default HUDPosition=%q, got %q", HUDPositionNotch, def.HUDPosition)
+	}
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", HUDPositionNotch},
+		{"notch", HUDPositionNotch},
+		{" NOTCH ", HUDPositionNotch},
+		{"top", HUDPositionTop},
+		{" Top ", HUDPositionTop},
+		{"bottom", HUDPositionBottom},
+		{"BOTTOM", HUDPositionBottom},
+		{"invalid", HUDPositionNotch},
+		{"center", HUDPositionNotch},
+	}
+	for _, tc := range cases {
+		if got := NormalizeHUDPosition(tc.in); got != tc.want {
+			t.Fatalf("NormalizeHUDPosition(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		cfg := DefaultConfig()
+		cfg.HUDPosition = tc.in
+		cfg.Normalize()
+		if cfg.HUDPosition != tc.want {
+			t.Fatalf("Normalize() with HUDPosition=%q -> %q, want %q", tc.in, cfg.HUDPosition, tc.want)
+		}
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// Legacy config without hudPosition defaults cleanly to notch.
+	if err := os.WriteFile(store.ConfigPath(), []byte(`{"version":1,"theme":"dark","showHud":true}`), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if loaded.HUDPosition != HUDPositionNotch {
+		t.Fatalf("expected legacy HUDPosition=%q, got %q", HUDPositionNotch, loaded.HUDPosition)
+	}
+
+	// Round-trip all valid values.
+	for _, pos := range []string{HUDPositionTop, HUDPositionBottom, HUDPositionNotch} {
+		loaded.HUDPosition = pos
+		if err := store.Save(loaded); err != nil {
+			t.Fatalf("Save(%s): %v", pos, err)
+		}
+		reloaded, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load(%s): %v", pos, err)
+		}
+		if reloaded.HUDPosition != pos {
+			t.Fatalf("HUDPosition round-trip: want %q, got %q", pos, reloaded.HUDPosition)
+		}
+	}
+
+	// ExportBundle / ImportBundle preserves HUDPosition.
+	loaded.HUDPosition = HUDPositionBottom
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save bottom before export: %v", err)
+	}
+	raw, err := store.ExportBundle()
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	dstStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore dst: %v", err)
+	}
+	imported, err := dstStore.ImportBundle(raw)
+	if err != nil {
+		t.Fatalf("ImportBundle: %v", err)
+	}
+	if imported.HUDPosition != HUDPositionBottom {
+		t.Fatalf("expected imported HUDPosition=%q, got %q", HUDPositionBottom, imported.HUDPosition)
+	}
+}

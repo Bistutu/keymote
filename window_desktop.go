@@ -214,16 +214,18 @@ func (rt *desktopRuntime) showMainWindow() {
 
 // onBeforeQuit 在退出前按安全顺序注销主线程回调、停止托盘协程并同步关闭 AU05 服务。
 func (rt *desktopRuntime) onBeforeQuit(*mygo.QuitEvent) {
-	// Step 1: 优先注销所有主线程与 UI 回调，防止后台协程在退出期阻塞主线程死锁。
+	// Step 1: 优先注销所有主线程与 UI 回调、隐藏原生浮层，防止后台协程在退出期阻塞主线程死锁。
 	rt.quitting.Store(true)
 	macos.ClearWorkspaceChangeCallback()
-	macos.SetMainThreadDispatcher(nil)
 	app.SetTraySyncCallback(rt.svc, nil)
 	app.SetTraySummaryCallback(rt.svc, nil)
 	app.SetThemeSyncCallback(rt.svc, nil)
 	app.SetWindowStyleSyncCallback(rt.svc, nil)
 	app.SetHideDockSyncCallback(rt.svc, nil)
 	app.SetHUDFeedbackCallback(rt.svc, nil)
+	app.SetRichHUDFeedbackCallback(rt.svc, nil)
+	macos.HideHUD()
+	macos.SetMainThreadDispatcher(nil)
 	rt.trayStopOnce.Do(func() { close(rt.trayStopCh) })
 
 	// Step 2: 释放防休眠锁并取消应用上下文。
@@ -239,17 +241,35 @@ func (rt *desktopRuntime) onBeforeQuit(*mygo.QuitEvent) {
 	_ = app.CloseService(rt.svc)
 }
 
-// registerHUDCallback 注册后台静默系统通知回调，仅在主窗口隐藏或最小化时轻提示。
+// registerHUDCallback 注册原生浮层/灵动岛 HUD 回调；仅在原生 HUD 不可用且主窗口隐藏或最小化时回退系统通知。
 func (rt *desktopRuntime) registerHUDCallback() {
-	// Step 1: 注册 HUD 回调并过滤退出态或不支持系统通知的环境。
-	app.SetHUDFeedbackCallback(rt.svc, func(title, body string) {
-		if rt.quitting.Load() || rt.mainWin == nil || !mygo.NotificationsSupported() {
+	// Step 1: 注册富 HUD 回调，直接调用原生浮层（不受主窗口是否可见影响）。
+	app.SetRichHUDFeedbackCallback(rt.svc, func(payload macos.HUDPayload) {
+		if rt.quitting.Load() {
 			return
 		}
-		// Step 2: 在独立协程中检查窗口可见态并发送带超时的静默系统通知。
+		if macos.ShowHUD(payload) {
+			return
+		}
+		// Step 2: 仅当原生 HUD 返回 false 且主窗口隐藏或最小化时，回退至静默系统通知。
+		if rt.mainWin == nil || !mygo.NotificationsSupported() {
+			return
+		}
 		go func() {
 			if rt.quitting.Load() || (rt.mainWin.IsVisible() && !rt.mainWin.IsMinimized()) {
 				return
+			}
+			title := payload.Title
+			if title == "" {
+				title = "Keymote"
+			}
+			body := payload.Subtitle
+			if payload.Badge != "" {
+				if body != "" {
+					body = body + " · " + payload.Badge
+				} else {
+					body = payload.Badge
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

@@ -50,6 +50,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		HideDockOnClose:     cfgCopy.HideDockOnClose,
 		ReducedMotion:       cfgCopy.ReducedMotion,
 		ShowHUD:             cfgCopy.ShowHUD,
+		HUDPosition:         config.NormalizeHUDPosition(cfgCopy.HUDPosition),
 		OnboardingDismissed: cfgCopy.OnboardingDismissed,
 		RoutingMode:         s.targetMgr.RoutingMode(),
 		AutoJumpOnKey:       cfgCopy.AutoJumpOnKey,

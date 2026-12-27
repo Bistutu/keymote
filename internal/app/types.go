@@ -189,6 +189,7 @@ type StudioState struct {
 	HideDockOnClose     bool                   `json:"hideDockOnClose"`
 	ReducedMotion       bool                   `json:"reducedMotion"`
 	ShowHUD             bool                   `json:"showHud"`
+	HUDPosition         string                 `json:"hudPosition"`
 	OnboardingDismissed bool                   `json:"onboardingDismissed"`
 	RoutingMode         config.RoutingMode     `json:"routingMode"`
 	AutoJumpOnKey       bool                   `json:"autoJumpOnKey"`

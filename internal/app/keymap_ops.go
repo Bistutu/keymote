@@ -9,6 +9,7 @@ import (
 	"keymote/internal/au05"
 	"keymote/internal/config"
 	"keymote/internal/engine"
+	"keymote/internal/macos"
 	"keymote/internal/targets"
 )
 
@@ -113,17 +114,38 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	return s.GetSnapshot(), nil
 }
 
-// notifyLayerSwitchHUD 在硬件切层或界面切层后发送含旋钮模式说明的轻提示（如“已切换：会话切换（旋转旋钮切上下会话 · 2/3）”）。
-func (s *StudioService) notifyLayerSwitchHUD(layerIndex int) {
-	// Step 1: 校验索引并解析简洁模式名称与旋钮模式说明后触发 HUD 回调。
+// buildLayerHUDPayload 为指定功能层构造原生富 HUD 载荷（含简短模式名、旋钮说明与步进点阵信息）。
+func (s *StudioService) buildLayerHUDPayload(layerIndex int) (macos.HUDPayload, bool) {
+	// Step 1: 校验层索引并解析简短模式名称与旋钮行为说明。
 	layers := s.actionEngine.Layers()
 	if layerIndex < 0 || layerIndex >= len(layers) {
-		return
+		return macos.HUDPayload{}, false
 	}
 	layer := layers[layerIndex]
 	name := shortLayerDisplayName(layer, layerIndex)
 	rotary := engine.RotaryModeSummary(layer)
-	s.notifyHUD("Keymote", fmt.Sprintf("已切换：%s（%s · %d/%d）", name, rotary, layerIndex+1, len(layers)))
+
+	// Step 2: 组装带步进点阵与品牌强调色的富 HUD 载荷。
+	return macos.HUDPayload{
+		Title:     name,
+		Subtitle:  rotary,
+		Badge:     fmt.Sprintf("%d/%d", layerIndex+1, len(layers)),
+		StepIndex: layerIndex,
+		StepCount: len(layers),
+		AccentHex: "#FF8C1A",
+	}, true
+}
+
+// notifyLayerSwitchHUD 在硬件切层或界面切层后发送结构化富 HUD 与旧版兼容轻提示。
+func (s *StudioService) notifyLayerSwitchHUD(layerIndex int) {
+	// Step 1: 校验索引并构造结构化模式载荷。
+	payload, ok := s.buildLayerHUDPayload(layerIndex)
+	if !ok {
+		return
+	}
+	// Step 2: 分别向旧版通知回调与原生富 HUD 回调派发，避免重复触发。
+	s.notifyLegacyHUD("Keymote", fmt.Sprintf("已切换：%s（%s · %s）", payload.Title, payload.Subtitle, payload.Badge))
+	s.notifyRichHUD(payload)
 }
 
 // shortLayerDisplayName 将内置模式层映射为与界面一致的简短中文名，保留用户自定义名称。

@@ -8,6 +8,7 @@ import {
 import {
   getStatusMeta,
   type AgentStatus,
+  type HUDPosition,
   type HardwareSettings,
   type LEDMode,
   type PTTConfig,
@@ -43,6 +44,8 @@ const emit = defineEmits<{
   setWindowStyle: [style: WindowStyle];
   setHideDockOnClose: [hide: boolean];
   setShowHud: [enabled: boolean];
+  setHudPosition: [position: HUDPosition];
+  previewHud: [];
   setReducedMotion: [enabled: boolean];
   setAutoFollow: [enabled: boolean];
   setAutoJumpOnKey: [enabled: boolean];
@@ -83,6 +86,24 @@ const currentWindowStyle = computed<WindowStyle>(() => props.state.windowStyle ?
 const windowStyleIndex = computed(() =>
   Math.max(0, windowStyleOptions.findIndex((o) => o.id === currentWindowStyle.value))
 );
+
+const hudPositionOptions: MacSelectOption[] = [
+  { value: "notch", label: "灵动岛 / 顶部（推荐）" },
+  { value: "top", label: "屏幕顶部" },
+  { value: "bottom", label: "屏幕底部" },
+];
+const currentHudPosition = computed<HUDPosition>(() => {
+  const pos = props.state.hudPosition;
+  return pos === "top" || pos === "bottom" ? pos : "notch";
+});
+
+// 校验并派发浮层显示位置变更
+function onHudPositionChange(val: string | number) {
+  const pos = String(val);
+  if (pos === "notch" || pos === "top" || pos === "bottom") {
+    emit("setHudPosition", pos);
+  }
+}
 
 /* ---- Voice / PTT Controls ---- */
 const pttTriggerOptions: MacSelectOption[] = [
@@ -573,7 +594,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">切层浮层提示</div>
-                <div class="meso-row-sub">切层或锁定时轻提示</div>
+                <div class="meso-row-sub">切换模式或锁定目标时在当前屏幕弹出悬浮提示</div>
               </div>
               <MacSwitch
                 test-id="settings-hud-switch"
@@ -581,6 +602,30 @@ onUnmounted(() => {
                 :model-value="state.showHud"
                 @update:model-value="emit('setShowHud', $event)"
               />
+            </div>
+
+            <div v-if="state.showHud" class="meso-row">
+              <div class="min-w-0">
+                <div class="meso-row-title">浮层位置</div>
+                <div class="meso-row-sub">自动跟随当前操作屏幕（含竖屏/副屏），有刘海时贴合灵动岛</div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <MacSelect
+                  test-id="settings-hud-position-select"
+                  aria-label="浮层显示位置"
+                  :model-value="currentHudPosition"
+                  :options="hudPositionOptions"
+                  @update:model-value="onHudPositionChange"
+                />
+                <button
+                  type="button"
+                  data-testid="settings-hud-preview-btn"
+                  class="ui-btn-secondary shrink-0"
+                  @click="emit('previewHud')"
+                >
+                  预览
+                </button>
+              </div>
             </div>
 
             <div class="meso-row">
