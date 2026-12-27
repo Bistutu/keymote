@@ -13,6 +13,7 @@ import type {
   ControlIndex,
   CustomProfileInput,
   GestureKind,
+  HUDPosition,
   HardwareSettings,
   LayerConfig,
   PTTConfig,
@@ -66,6 +67,16 @@ class MyGoBridge implements StudioBridge {
   // 更新切层浮层提示开关
   async setShowHud(enabled: boolean): Promise<StudioState> {
     return (await StudioService.setShowHUD(enabled)) as unknown as StudioState;
+  }
+
+  // 更新浮层显示位置（灵动岛 / 屏幕顶部 / 屏幕底部）
+  async setHudPosition(position: HUDPosition): Promise<StudioState> {
+    return (await StudioService.setHUDPosition(position)) as unknown as StudioState;
+  }
+
+  // 立即在当前活跃屏幕预览一次原生浮层提示
+  async previewHud(): Promise<StudioState> {
+    return (await StudioService.previewHUD()) as unknown as StudioState;
   }
 
   // 关闭首次引导卡片
@@ -357,6 +368,14 @@ class HttpBridge implements StudioBridge {
   // 更新切层浮层提示开关
   setShowHud(enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/show-hud", { enabled });
+  }
+  // 更新浮层显示位置
+  setHudPosition(position: HUDPosition): Promise<StudioState> {
+    return this.request<StudioState>("/api/hud-position", { position });
+  }
+  // 预览原生浮层提示
+  previewHud(): Promise<StudioState> {
+    return this.request<StudioState>("/api/hud/preview", {});
   }
   // 关闭首次引导卡片
   dismissOnboarding(): Promise<StudioState> {

@@ -8,6 +8,7 @@ import (
 
 	"keymote/internal/au05"
 	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 // SetTheme 更新并持久化应用外观主题（"system" | "light" | "dark"）且同步原生窗口外观。
@@ -81,6 +82,34 @@ func (s *StudioService) SetShowHUD(enabled bool) (StudioState, error) {
 	s.mu.Unlock()
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
+}
+
+// SetHUDPosition 更新并持久化切层与锁定浮层 HUD 显示位置（"notch" | "top" | "bottom"）。
+func (s *StudioService) SetHUDPosition(position string) (StudioState, error) {
+	normalized := config.NormalizeHUDPosition(position)
+	s.mu.Lock()
+	s.cfg.HUDPosition = normalized
+	err := s.saveConfigLocked()
+	s.mu.Unlock()
+	s.markDirtyAndBroadcast()
+	return s.GetSnapshot(), err
+}
+
+// PreviewHUD 立即以当前激活的功能层发送一次原生富 HUD 预览，供用户在设置页实时检验显示位置。
+func (s *StudioService) PreviewHUD() (StudioState, error) {
+	// Step 1: 构造当前活动层的富 HUD 载荷并强制触发一次位置预览。
+	idx := s.actionEngine.ActiveLayer()
+	if payload, ok := s.buildLayerHUDPayload(idx); ok {
+		s.emitRichHUD(payload, true)
+	} else {
+		s.emitRichHUD(macos.HUDPayload{
+			Title:     "Keymote",
+			Subtitle:  "浮层位置预览",
+			Badge:     "预览",
+			AccentHex: "#FF8C1A",
+		}, true)
+	}
+	return s.GetSnapshot(), nil
 }
 
 // DismissOnboarding 永久关闭首次运行就绪引导卡片。

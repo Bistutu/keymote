@@ -2312,3 +2312,146 @@ func TestStudioService_Layer1K2TargetOverrideAndPreviewRegression(t *testing.T) 
 		t.Fatalf("expected K2 double_press to target antigravity, err=%v acts=%+v", err, stDbl2.Activities)
 	}
 }
+
+// TestStudioService_HUDPositionPreviewAndRichPayloads 验证 HUD 位置配置、预览接口、目标锁定与切层富 HUD 载荷派发。
+func TestStudioService_HUDPositionPreviewAndRichPayloads(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. 默认 HUD 位置为 notch，SetHUDPosition 支持合法值持久化与非法值回退。
+	if got := svc.GetSnapshot().HUDPosition; got != config.HUDPositionNotch {
+		t.Fatalf("expected default HUDPosition=%q, got %q", config.HUDPositionNotch, got)
+	}
+	st, err := svc.SetHUDPosition(config.HUDPositionBottom)
+	if err != nil || st.HUDPosition != config.HUDPositionBottom {
+		t.Fatalf("SetHUDPosition(bottom): err=%v got=%q", err, st.HUDPosition)
+	}
+	st, err = svc.SetHUDPosition("unknown-pos")
+	if err != nil || st.HUDPosition != config.HUDPositionNotch {
+		t.Fatalf("SetHUDPosition(unknown): err=%v got=%q", err, st.HUDPosition)
+	}
+
+	// 2. HTTP Bridge POST /api/hud-position 同时兼容 position 与 hudPosition 字段。
+	recTop := httptest.NewRecorder()
+	reqTop := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hud-position", bytes.NewBufferString(`{"position":"top"}`))
+	reqTop.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recTop, reqTop)
+	if recTop.Code != http.StatusOK {
+		t.Fatalf("POST /api/hud-position (position=top) status=%d body=%s", recTop.Code, recTop.Body.String())
+	}
+	if got := svc.GetSnapshot().HUDPosition; got != config.HUDPositionTop {
+		t.Fatalf("expected HUDPosition=top, got %q", got)
+	}
+
+	recBottom := httptest.NewRecorder()
+	reqBottom := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hud-position", bytes.NewBufferString(`{"hudPosition":"bottom"}`))
+	reqBottom.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recBottom, reqBottom)
+	if recBottom.Code != http.StatusOK {
+		t.Fatalf("POST /api/hud-position (hudPosition=bottom) status=%d body=%s", recBottom.Code, recBottom.Body.String())
+	}
+	if got := svc.GetSnapshot().HUDPosition; got != config.HUDPositionBottom {
+		t.Fatalf("expected HUDPosition=bottom, got %q", got)
+	}
+
+	// 3. 注册富 HUD 与旧版 HUD 回调，验证 UI 切层单次触发且字段完整。
+	if _, err := svc.SetReducedMotion(true); err != nil {
+		t.Fatalf("SetReducedMotion(true): %v", err)
+	}
+	var mu sync.Mutex
+	var richEvents []macos.HUDPayload
+	var legacyEvents []string
+	SetRichHUDFeedbackCallback(svc, func(p macos.HUDPayload) {
+		mu.Lock()
+		richEvents = append(richEvents, p)
+		mu.Unlock()
+	})
+	SetHUDFeedbackCallback(svc, func(title, body string) {
+		mu.Lock()
+		legacyEvents = append(legacyEvents, title+": "+body)
+		mu.Unlock()
+	})
+	popEvents := func() ([]macos.HUDPayload, []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		r := append([]macos.HUDPayload(nil), richEvents...)
+		l := append([]string(nil), legacyEvents...)
+		richEvents = nil
+		legacyEvents = nil
+		return r, l
+	}
+
+	if _, err := svc.SetLayer(1); err != nil {
+		t.Fatalf("SetLayer(1): %v", err)
+	}
+	rich, legacy := popEvents()
+	if len(rich) != 1 || len(legacy) != 1 {
+		t.Fatalf("expected exactly 1 rich and 1 legacy HUD on SetLayer(1), got rich=%d legacy=%d", len(rich), len(legacy))
+	}
+	gotLayer := rich[0]
+	if gotLayer.Title == "" || gotLayer.Subtitle == "" || gotLayer.Badge != "2/3" ||
+		gotLayer.StepIndex != 1 || gotLayer.StepCount != 3 ||
+		gotLayer.Position != macos.HUDPositionBottom || !gotLayer.ReducedMotion || gotLayer.AccentHex != "#FF8C1A" {
+		t.Fatalf("unexpected rich layer HUD payload: %+v", gotLayer)
+	}
+
+	// 4. 验证 SetLockedTarget 与 CycleTarget 产出结构化锁定目标富 HUD。
+	if _, err := svc.SetLockedTarget("codex"); err != nil {
+		t.Fatalf("SetLockedTarget(codex): %v", err)
+	}
+	rich, legacy = popEvents()
+	if len(rich) != 1 || len(legacy) != 1 {
+		t.Fatalf("expected 1 rich and 1 legacy HUD on SetLockedTarget, got rich=%d legacy=%d", len(rich), len(legacy))
+	}
+	if rich[0].Title != "Codex" || rich[0].Subtitle != "已锁定控制目标" || rich[0].Badge != "已锁定" ||
+		rich[0].Position != macos.HUDPositionBottom || !rich[0].ReducedMotion {
+		t.Fatalf("unexpected SetLockedTarget rich HUD payload: %+v", rich[0])
+	}
+
+	if _, err := svc.CycleTarget(1); err != nil {
+		t.Fatalf("CycleTarget(1): %v", err)
+	}
+	rich, legacy = popEvents()
+	if len(rich) != 1 || len(legacy) != 1 {
+		t.Fatalf("expected 1 rich and 1 legacy HUD on CycleTarget, got rich=%d legacy=%d", len(rich), len(legacy))
+	}
+	if rich[0].Title == "" || rich[0].Subtitle != "已锁定控制目标" || rich[0].Badge != "已锁定" {
+		t.Fatalf("unexpected CycleTarget rich HUD payload: %+v", rich[0])
+	}
+
+	// 5. 关闭 ShowHUD 后切层不触发，但 PreviewHUD 与 POST /api/hud/preview 仍强制触发预览。
+	if _, err := svc.SetShowHUD(false); err != nil {
+		t.Fatalf("SetShowHUD(false): %v", err)
+	}
+	if _, err := svc.SetLayer(2); err != nil {
+		t.Fatalf("SetLayer(2): %v", err)
+	}
+	rich, legacy = popEvents()
+	if len(rich) != 0 || len(legacy) != 0 {
+		t.Fatalf("expected no HUD when ShowHUD=false, got rich=%d legacy=%d", len(rich), len(legacy))
+	}
+
+	if _, err := svc.PreviewHUD(); err != nil {
+		t.Fatalf("PreviewHUD: %v", err)
+	}
+	rich, legacy = popEvents()
+	if len(rich) != 1 || len(legacy) != 0 {
+		t.Fatalf("expected 1 rich preview HUD and 0 legacy HUD, got rich=%d legacy=%d", len(rich), len(legacy))
+	}
+	if rich[0].Badge != "3/3" || rich[0].StepIndex != 2 || rich[0].StepCount != 3 ||
+		rich[0].Position != macos.HUDPositionBottom || !rich[0].ReducedMotion {
+		t.Fatalf("unexpected PreviewHUD payload: %+v", rich[0])
+	}
+
+	recPrev := httptest.NewRecorder()
+	reqPrev := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hud/preview", bytes.NewBufferString(`{}`))
+	reqPrev.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("POST /api/hud/preview status=%d body=%s", recPrev.Code, recPrev.Body.String())
+	}
+	rich, _ = popEvents()
+	if len(rich) != 1 || rich[0].StepIndex != 2 || rich[0].Position != macos.HUDPositionBottom {
+		t.Fatalf("unexpected HTTP /api/hud/preview payload: %+v", rich)
+	}
+}

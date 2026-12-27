@@ -10,6 +10,7 @@ import {
   type ControlIndex,
   type CustomProfileInput,
   type GestureKind,
+  type HUDPosition,
   type HardwareSettings,
   type KeymapPresetInfo,
   type LayerConfig,
@@ -269,6 +270,20 @@ export class MockBridge implements StudioBridge {
     return this.emit();
   }
 
+  // 更新浮层显示位置并校验枚举值
+  async setHudPosition(position: HUDPosition): Promise<StudioState> {
+    if (position !== "notch" && position !== "top" && position !== "bottom") {
+      throw new Error(`无效的浮层位置: ${String(position)}`);
+    }
+    this.state.hudPosition = position;
+    return this.emit();
+  }
+
+  // 触发模拟浮层预览并广播最新状态快照
+  async previewHud(): Promise<StudioState> {
+    return this.emit();
+  }
+
   // 关闭首次引导就绪卡片
   async dismissOnboarding(): Promise<StudioState> {
     this.state.onboardingDismissed = true;
@@ -502,6 +517,7 @@ export class MockBridge implements StudioBridge {
           hideDockOnClose: this.state.hideDockOnClose,
           reducedMotion: this.state.reducedMotion,
           showHud: this.state.showHud,
+          hudPosition: this.state.hudPosition,
           onboardingDismissed: this.state.onboardingDismissed,
           routingMode: this.state.routingMode,
           autoJumpOnKey: this.state.autoJumpOnKey,
@@ -538,6 +554,9 @@ export class MockBridge implements StudioBridge {
     if (typeof cfg.hideDockOnClose === "boolean") this.state.hideDockOnClose = cfg.hideDockOnClose;
     if (typeof cfg.reducedMotion === "boolean") this.state.reducedMotion = cfg.reducedMotion;
     if (typeof cfg.showHud === "boolean") this.state.showHud = cfg.showHud;
+    if (cfg.hudPosition === "notch" || cfg.hudPosition === "top" || cfg.hudPosition === "bottom") {
+      this.state.hudPosition = cfg.hudPosition;
+    }
     if (typeof cfg.onboardingDismissed === "boolean") this.state.onboardingDismissed = cfg.onboardingDismissed;
     if (cfg.routingMode) this.state.routingMode = cfg.routingMode;
     if (typeof cfg.autoJumpOnKey === "boolean") this.state.autoJumpOnKey = cfg.autoJumpOnKey;
@@ -713,6 +732,7 @@ export class MockBridge implements StudioBridge {
 
   // 更新单层按键与旋钮映射
   async updateLayer(layer: LayerConfig): Promise<StudioState> {
+    // Step 1: 定位目标层索引，深拷贝并清理遗留 doubleTarget 后标记为自定义预设
     const idx = this.state.layers.findIndex((item) => item.index === layer.index);
     if (idx >= 0) {
       const cloned = JSON.parse(JSON.stringify(layer)) as LayerConfig;
@@ -1087,6 +1107,7 @@ export class MockBridge implements StudioBridge {
 
   // 更新设备硬件与手势参数
   async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
+    // Step 1: 钳位会话切换步长与降噪档位，合并写入设备参数并广播快照
     const rawDetents = settings.sessionSwitchDetents;
     const nextDetents =
       typeof rawDetents === "number" && rawDetents > 0

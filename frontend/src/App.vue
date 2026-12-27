@@ -464,7 +464,7 @@ interface SettingsNavItem {
 }
 
 const settingsNavItems: SettingsNavItem[] = [
-  { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 浮层 动效 全局 前景 跳转" },
+  { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 灵动岛 浮层 hud 竖屏 顶部 底部 动效 全局 前景 跳转" },
   { id: "voice", label: "语音输入", keywords: "豆包 ptt 按住说话 热键 option 聚焦 输入法" },
   { id: "device", label: "设备", keywords: "au05 硬件 蓝牙 接收器 模拟 亮度 指示灯 降噪 待机 休眠 手势 滚轮 灵敏度 会话 workbuddy" },
   { id: "integrations", label: "AI 集成", keywords: "hook webhook 同步 状态 模拟 antigravity codex workbuddy claude cursor" },
@@ -1292,6 +1292,8 @@ function onHelpWindowResize() {
             @set-window-style="runMutation(() => bridge.setWindowStyle($event))"
             @set-hide-dock-on-close="runMutation(() => bridge.setHideDockOnClose($event))"
             @set-show-hud="runMutation(() => bridge.setShowHud($event))"
+            @set-hud-position="runMutation(() => bridge.setHudPosition($event))"
+            @preview-hud="runMutation(() => bridge.previewHud())"
             @set-reduced-motion="runMutation(() => bridge.setReducedMotion($event))"
             @set-auto-follow="
               runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))

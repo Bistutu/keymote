@@ -36,6 +36,7 @@ func DefaultConfig() *AppConfig {
 		HideDockOnClose:     false,
 		ReducedMotion:       false,
 		ShowHUD:             true,
+		HUDPosition:         HUDPositionNotch,
 		OnboardingDismissed: false,
 		RoutingMode:         RoutingAutoFollow,
 		AutoJumpOnKey:       false,
@@ -85,5 +86,18 @@ func NormalizeWindowStyle(raw string) string {
 		return WindowStyleTranslucent
 	default:
 		return WindowStyleSolid
+	}
+}
+
+// NormalizeHUDPosition 将未知或空的浮层 HUD 显示位置回退为 notch。
+func NormalizeHUDPosition(raw string) string {
+	// Step 1: 标准化 HUD 位置字符串并匹配已知常量。
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case HUDPositionTop:
+		return HUDPositionTop
+	case HUDPositionBottom:
+		return HUDPositionBottom
+	default:
+		return HUDPositionNotch
 	}
 }

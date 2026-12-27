@@ -67,6 +67,7 @@ type StudioService struct {
 	onWindowStyleSync func(string)
 	onHideDockSync    func(bool)
 	onHUDFeedback     func(title, body string)
+	onRichHUDFeedback func(macos.HUDPayload)
 	revision          uint64
 	stateRev          atomic.Uint64
 	windowVisible     atomic.Bool
@@ -318,8 +319,8 @@ func (s *StudioService) GetSnapshot() StudioState {
 	return s.buildSnapshot(rev, time.Now().UTC())
 }
 
-// notifyHUD 在启用切层/锁定浮层提示且服务未关闭时触发系统静默通知回调。
-func (s *StudioService) notifyHUD(title, body string) {
+// notifyLegacyHUD 仅触发旧版 (title, body) 静默通知回调，供结构化富 HUD 路径避免重复派发。
+func (s *StudioService) notifyLegacyHUD(title, body string) {
 	s.mu.RLock()
 	show := s.cfg.ShowHUD && !s.closed
 	fn := s.onHUDFeedback
@@ -327,6 +328,43 @@ func (s *StudioService) notifyHUD(title, body string) {
 	if show && fn != nil {
 		fn(title, body)
 	}
+}
+
+// emitRichHUD 在允许显示或强制预览时补全位置与减弱动态偏好并触发原生富 HUD 回调。
+func (s *StudioService) emitRichHUD(payload macos.HUDPayload, force bool) {
+	// Step 1: 在读锁下检查展示权限、位置偏好、减弱动态配置与回调句柄。
+	s.mu.RLock()
+	allowed := !s.closed && (force || s.cfg.ShowHUD)
+	pos := config.NormalizeHUDPosition(s.cfg.HUDPosition)
+	reduced := s.cfg.ReducedMotion
+	fn := s.onRichHUDFeedback
+	s.mu.RUnlock()
+	if !allowed || fn == nil {
+		return
+	}
+
+	// Step 2: 补全缺省的位置与动效偏好后在无锁状态下派发富 HUD 回调。
+	if payload.Position == "" {
+		payload.Position = macos.HUDPosition(pos)
+	}
+	if !payload.ReducedMotion {
+		payload.ReducedMotion = reduced
+	}
+	fn(payload)
+}
+
+// notifyRichHUD 在启用切层/锁定浮层提示且服务未关闭时触发原生富 HUD 回调。
+func (s *StudioService) notifyRichHUD(payload macos.HUDPayload) {
+	s.emitRichHUD(payload, false)
+}
+
+// notifyHUD 在启用切层/锁定浮层提示且服务未关闭时同时触发旧版系统通知与默认富 HUD 回调。
+func (s *StudioService) notifyHUD(title, body string) {
+	s.notifyLegacyHUD(title, body)
+	s.notifyRichHUD(macos.HUDPayload{
+		Title:    title,
+		Subtitle: body,
+	})
 }
 
 // invalidateAudioInputCache 清空系统麦克风状态内存缓存，促使下次查询重新探测 CoreAudio。

@@ -888,4 +888,37 @@ describe("studioHelpers", () => {
     const dblPinned = await bridge.triggerControl(1, "double_press");
     assert.equal(dblPinned.activities[0].targetId, "antigravity");
   });
+
+  it("manages hudPosition defaults, updates, export/import, and previewHud via MockBridge", async () => {
+    const initialMock = createInitialMockState();
+    assert.equal(initialMock.hudPosition, "notch");
+
+    const bridge = new MockBridge();
+    const initial = await bridge.getState();
+    assert.equal(initial.hudPosition, "notch");
+
+    for (const pos of ["top", "bottom", "notch"] as const) {
+      const updated = await bridge.setHudPosition(pos);
+      assert.equal(updated.hudPosition, pos);
+      assert.equal((await bridge.getState()).hudPosition, pos);
+    }
+
+    await assert.rejects(() => bridge.setHudPosition("invalid" as never));
+
+    await bridge.setHudPosition("bottom");
+    const exported = await bridge.exportConfig();
+    const parsed = JSON.parse(exported) as { config: { hudPosition?: string } };
+    assert.equal(parsed.config.hudPosition, "bottom");
+
+    const freshBridge = new MockBridge();
+    assert.equal((await freshBridge.getState()).hudPosition, "notch");
+    const imported = await freshBridge.importConfig(exported);
+    assert.equal(imported.hudPosition, "bottom");
+    assert.equal((await freshBridge.getState()).hudPosition, "bottom");
+
+    const beforeRev = imported.revision ?? 0;
+    const previewed = await freshBridge.previewHud();
+    assert.equal(previewed.hudPosition, "bottom");
+    assert.ok((previewed.revision ?? 0) > beforeRev);
+  });
 });

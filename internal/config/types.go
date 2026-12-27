@@ -46,6 +46,13 @@ const (
 	WindowStyleTranslucent = "translucent"
 )
 
+// 屏幕浮层 HUD 显示位置常量。
+const (
+	HUDPositionNotch  = "notch"
+	HUDPositionTop    = "top"
+	HUDPositionBottom = "bottom"
+)
+
 // RoutingMode 控制硬件事件路由至目标 AI 应用的策略。
 type RoutingMode string
 
@@ -217,6 +224,7 @@ type AppConfig struct {
 	HideDockOnClose     bool                           `json:"hideDockOnClose"` // 关闭窗口隐藏到托盘时是否隐藏 Dock 图标
 	ReducedMotion       bool                           `json:"reducedMotion"`
 	ShowHUD             bool                           `json:"showHud"`
+	HUDPosition         string                         `json:"hudPosition,omitempty"`
 	OnboardingDismissed bool                           `json:"onboardingDismissed"`
 	RoutingMode         RoutingMode                    `json:"routingMode"`
 	AutoJumpOnKey       bool                           `json:"autoJumpOnKey"`

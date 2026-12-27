@@ -847,6 +847,7 @@ export function createInitialMockState(): StudioState {
     hideDockOnClose: false,
     reducedMotion: false,
     showHud: true,
+    hudPosition: "notch",
     onboardingDismissed: false,
     routingMode: "auto_follow",
     autoJumpOnKey: false,

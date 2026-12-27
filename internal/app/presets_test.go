@@ -481,3 +481,59 @@ func TestStudioService_UpdateLayersAndSwitchModeHTTPRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestStudioService_HardwareLayerSwitchEmitsRichHUDPayload 验证实体 K3 硬件切层时准确派发结构化富 HUD 与旧版轻提示且不重复。
+func TestStudioService_HardwareLayerSwitchEmitsRichHUDPayload(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	if _, err := svc.ApplyKeymapPreset(config.PresetK3ModeSwitch); err != nil {
+		t.Fatalf("ApplyKeymapPreset(k3_mode_switch): %v", err)
+	}
+	if _, err := svc.SetHUDPosition(config.HUDPositionTop); err != nil {
+		t.Fatalf("SetHUDPosition(top): %v", err)
+	}
+	if _, err := svc.SetReducedMotion(true); err != nil {
+		t.Fatalf("SetReducedMotion(true): %v", err)
+	}
+
+	var mu sync.Mutex
+	var richPayloads []macos.HUDPayload
+	var legacyBodies []string
+	SetRichHUDFeedbackCallback(svc, func(p macos.HUDPayload) {
+		mu.Lock()
+		richPayloads = append(richPayloads, p)
+		mu.Unlock()
+	})
+	SetHUDFeedbackCallback(svc, func(_, body string) {
+		mu.Lock()
+		legacyBodies = append(legacyBodies, body)
+		mu.Unlock()
+	})
+
+	svc.au05Mgr.SimulateDown(au05.ControlKey3)
+	time.Sleep(25 * time.Millisecond)
+	svc.au05Mgr.SimulateUp(au05.ControlKey3)
+
+	deadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := len(richPayloads)
+		mu.Unlock()
+		if got > 0 && svc.GetSnapshot().ActiveLayer == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(richPayloads) != 1 || len(legacyBodies) != 1 {
+		t.Fatalf("expected 1 rich payload and 1 legacy HUD on K3 hardware layer switch, got rich=%d legacy=%d", len(richPayloads), len(legacyBodies))
+	}
+	p := richPayloads[0]
+	if p.Title != "会话切换" || p.Subtitle != "旋转旋钮切上下会话" || p.Badge != "2/3" ||
+		p.StepIndex != 1 || p.StepCount != 3 || p.AccentHex != "#FF8C1A" ||
+		p.Position != macos.HUDPositionTop || !p.ReducedMotion {
+		t.Fatalf("unexpected hardware layer switch rich HUD payload: %+v", p)
+	}
+}

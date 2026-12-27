@@ -55,6 +55,7 @@ func (c *AppConfig) Normalize() {
 	}
 	c.Theme = NormalizeTheme(c.Theme)
 	c.WindowStyle = NormalizeWindowStyle(c.WindowStyle)
+	c.HUDPosition = NormalizeHUDPosition(c.HUDPosition)
 	if c.RoutingMode != RoutingAutoFollow && c.RoutingMode != RoutingLocked {
 		c.RoutingMode = RoutingAutoFollow
 	}

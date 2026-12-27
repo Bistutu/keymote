@@ -501,6 +501,13 @@ func SetHUDFeedbackCallback(s *StudioService, fn func(title, body string)) {
 	s.mu.Unlock()
 }
 
+// SetRichHUDFeedbackCallback 注册原生屏幕悬浮/灵动岛富 HUD 反馈回调。
+func SetRichHUDFeedbackCallback(s *StudioService, fn func(macos.HUDPayload)) {
+	s.mu.Lock()
+	s.onRichHUDFeedback = fn
+	s.mu.Unlock()
+}
+
 // HandleSystemSleep 在 macOS 休眠前同步释放 PTT 修饰键并将 AU05 归还为离线预设模式。
 func HandleSystemSleep(s *StudioService) {
 	// Step 1: 加生命周期锁确认服务处于运行态。
@@ -846,6 +853,7 @@ func (s *StudioService) markClosedLocked() ([]func(), context.CancelFunc, bool) 
 	s.onWindowStyleSync = nil
 	s.onHideDockSync = nil
 	s.onHUDFeedback = nil
+	s.onRichHUDFeedback = nil
 	unsubs := s.unsubs
 	s.unsubs = nil
 	workerCancel := s.workerCancel

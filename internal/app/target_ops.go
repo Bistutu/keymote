@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"keymote/internal/config"
+	"keymote/internal/macos"
 	"keymote/internal/targets"
 )
 
@@ -52,12 +53,28 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
 
-	// Step 2: 广播状态更新并在隐藏窗口时推送锁定轻提示。
+	// Step 2: 广播状态更新并推送目标锁定浮层与兼容轻提示。
 	s.markDirtyAndBroadcast()
-	if adapter, ok := s.targetMgr.Get(targetID); ok {
-		s.notifyHUD("Keymote", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
-	}
+	s.notifyTargetLockedHUD(targetID)
 	return s.GetSnapshot(), err
+}
+
+// notifyTargetLockedHUD 在锁定或循环切换目标后发送结构化富 HUD 与旧版兼容轻提示。
+func (s *StudioService) notifyTargetLockedHUD(targetID string) {
+	// Step 1: 查询目标适配器名称，不存在时直接跳过提示。
+	adapter, ok := s.targetMgr.Get(targetID)
+	if !ok {
+		return
+	}
+
+	// Step 2: 分别向旧版通知回调与原生富 HUD 回调派发目标锁定反馈。
+	s.notifyLegacyHUD("Keymote", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
+	s.notifyRichHUD(macos.HUDPayload{
+		Title:     adapter.Name(),
+		Subtitle:  "已锁定控制目标",
+		Badge:     "已锁定",
+		AccentHex: "#FF8C1A",
+	})
 }
 
 // SetTargetEnabled 开启或停用单个 AI 应用的控制生效范围，并同步持久化禁用列表。
@@ -140,6 +157,7 @@ func (s *StudioService) CycleTarget(delta int) (StudioState, error) {
 	saveErr := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.markDirtyAndBroadcast()
+	s.notifyTargetLockedHUD(nextID)
 	return s.GetSnapshot(), saveErr
 }
 
