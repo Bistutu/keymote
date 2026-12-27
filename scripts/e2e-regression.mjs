@@ -1365,6 +1365,318 @@ async function main() {
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="layer-tab-0"]\')?.getAttribute("aria-selected") === "true"'
     );
+
+    // 7d. Flexible Modes (1..8) & Unified Hardware Switch Methods:
+    //     - Trim 3 -> 2 modes via ModeManagerModal
+    //     - Switch mode trigger via left plinth 1-click popover (k3_short, knob_double, k3_long, manual, knob_long)
+    //     - Expand to 5 modes (templates + duplicate), rename, reorder, enable bidirectional K3 switch,
+    //       verify fits cleanly at 780x550, 880x620, 1080x760
+    //     - 1-mode edge case (delete disabled, single-mode hint, clicking hint opens ModeManagerModal)
+    //     - Restore classic_three_layer
+    const restoreClassicThreeLayer = async () => {
+      await driver.click("studio-scene-trigger");
+      await driver.waitVisible("scene-picker-modal");
+      await driver.click("preset-filter-builtin");
+      await driver.waitVisible("preset-card-classic_three_layer");
+      await driver.click("preset-card-classic_three_layer");
+      await driver.waitHiddenOrDetached("scene-picker-modal");
+      await driver.waitExpr(
+        '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("长按旋钮切模式")'
+      );
+      await driver.click("layer-tab-0");
+      await driver.waitExpr(
+        'document.querySelector(\'[data-testid="layer-tab-0"]\')?.getAttribute("aria-selected") === "true"'
+      );
+    };
+
+    const triggerBackendControl = async (control, gesture) => {
+      const res = await fetch(`${bridgeUrl}/api/trigger`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bridgeToken}`,
+        },
+        body: JSON.stringify({ control, gesture }),
+      });
+      assert.equal(res.status, 200, `POST /api/trigger (${control}, ${gesture}) must return 200`);
+      return await res.json();
+    };
+
+    const hasAnySwitchAction = (layers) =>
+      (layers || []).some((layer) => {
+        const k = layer.knob || {};
+        const knobVals = [k.cw, k.ccw, k.press, k.doublePress, k.longPress];
+        if (knobVals.some((v) => v === "next_layer" || v === "prev_layer")) return true;
+        return (layer.keys || []).some((key) =>
+          [key.short, key.double, key.long].some((v) => v === "next_layer" || v === "prev_layer")
+        );
+      });
+
+    // 7d-1. Open ModeManagerModal -> screenshot (Dark) -> trim 3 -> 2 modes -> save
+    await driver.click("studio-manage-modes-btn");
+    await driver.waitVisible("mode-manager-modal");
+    await driver.waitVisible("mode-row-2");
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "mode-manager-dark.png"));
+    }
+    await driver.click("mode-delete-2");
+    await driver.waitHiddenOrDetached("mode-row-2");
+    await driver.click("mode-manager-save-btn");
+    await driver.waitHiddenOrDetached("mode-manager-modal");
+    await driver.waitVisible("layer-tab-0");
+    await driver.waitVisible("layer-tab-1");
+    await driver.waitHiddenOrDetached("layer-tab-2");
+    {
+      const deadline = Date.now() + 8000;
+      let ok = false;
+      while (Date.now() < deadline) {
+        if (((await getBackendState()).layers || []).length === 2) {
+          ok = true;
+          break;
+        }
+        await driver.sleep(60);
+      }
+      assert.equal(ok, true, "trimming 3 -> 2 modes must persist backend layers.length === 2");
+    }
+    await assertStudioFitsCleanly("880x620-dark-2modes");
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "modes-2-dark.png"));
+    }
+
+    // 7d-2. Left plinth 1-click popover switching: k3_short, knob_double, k3_long, manual, knob_long
+    const openSwitchPopover = async () => {
+      await driver.waitVisible("layer-switch-hint");
+      await driver.click("layer-switch-hint");
+      await driver.waitVisible("switch-mode-popover");
+    };
+
+    // k3_short (+ Dark screenshot of switch-mode-popover)
+    await openSwitchPopover();
+    if (screenshotDir) {
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "switch-popover-dark.png"));
+    }
+    await driver.click("switch-mode-option-k3_short");
+    await driver.waitHiddenOrDetached("switch-mode-popover");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("按 K3 切模式")'
+    );
+    {
+      const st = await getBackendState();
+      assert.equal(st.layers.length, 2);
+      assert.equal(
+        st.layers.every((l) => l.keys?.[2]?.mode !== "push_to_talk" && l.keys?.[2]?.short === "next_layer"),
+        true,
+        "k3_short must bind keys[2].short = next_layer on all layers"
+      );
+      assert.equal(st.activeLayer, 0);
+    }
+    await driver.click("deck-key-3");
+    await driver.waitVisible("inspector-test-short");
+    await driver.click("inspector-test-short");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="layer-tab-1"]\')?.getAttribute("aria-selected") === "true"'
+    );
+    assert.equal((await getBackendState()).activeLayer, 1, "k3_short real trigger must cycle to layer 1");
+    await driver.click("inspector-test-short");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="layer-tab-0"]\')?.getAttribute("aria-selected") === "true"'
+    );
+    assert.equal((await getBackendState()).activeLayer, 0, "k3_short real trigger must cycle back to layer 0");
+
+    // knob_double
+    await openSwitchPopover();
+    await driver.click("switch-mode-option-knob_double");
+    await driver.waitHiddenOrDetached("switch-mode-popover");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("按两次旋钮切模式")'
+    );
+    {
+      const st = await getBackendState();
+      assert.equal(
+        st.layers.every((l) => l.knob?.doublePress === "next_layer"),
+        true,
+        "knob_double must bind knob.doublePress = next_layer on all layers"
+      );
+    }
+    await driver.click("inspector-slot-knob");
+    await driver.waitVisible("inspector-test-knob-double");
+    await driver.click("inspector-test-knob-double");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="layer-tab-1"]\')?.getAttribute("aria-selected") === "true"'
+    );
+    assert.equal((await getBackendState()).activeLayer, 1, "knob_double real trigger must cycle to layer 1");
+
+    // k3_long
+    await openSwitchPopover();
+    await driver.click("switch-mode-option-k3_long");
+    await driver.waitHiddenOrDetached("switch-mode-popover");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("长按 K3 切模式")'
+    );
+    {
+      const st = await getBackendState();
+      assert.equal(
+        st.layers.every((l) => l.keys?.[2]?.mode !== "push_to_talk" && l.keys?.[2]?.long === "next_layer"),
+        true,
+        "k3_long must bind keys[2].long = next_layer on all layers"
+      );
+    }
+    await driver.click("deck-key-3");
+    await driver.waitVisible("inspector-test-long");
+    await driver.click("inspector-test-long");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="layer-tab-0"]\')?.getAttribute("aria-selected") === "true"'
+    );
+    assert.equal((await getBackendState()).activeLayer, 0, "k3_long real trigger must cycle back to layer 0");
+
+    // manual
+    await openSwitchPopover();
+    await driver.click("switch-mode-option-manual");
+    await driver.waitHiddenOrDetached("switch-mode-popover");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("菜单栏切模式")'
+    );
+    {
+      const st = await getBackendState();
+      assert.equal(
+        hasAnySwitchAction(st.layers),
+        false,
+        "manual switch mode must clear next_layer/prev_layer from every slot"
+      );
+    }
+
+    // knob_long
+    await openSwitchPopover();
+    await driver.click("switch-mode-option-knob_long");
+    await driver.waitHiddenOrDetached("switch-mode-popover");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("长按旋钮切模式")'
+    );
+    {
+      const st = await getBackendState();
+      assert.equal(
+        st.layers.every((l) => l.knob?.longPress === "next_layer"),
+        true,
+        "knob_long must bind knob.longPress = next_layer on all layers"
+      );
+    }
+    {
+      const afterKnobLong1 = await triggerBackendControl(3, "long_press");
+      assert.equal(afterKnobLong1.activeLayer, 1, "knob_long real trigger must cycle to layer 1");
+      const afterKnobLong2 = await triggerBackendControl(3, "long_press");
+      assert.equal(afterKnobLong2.activeLayer, 0, "knob_long real trigger must cycle back to layer 0");
+    }
+
+    // 7d-3. Expand 2 -> 5 modes (templates + duplicate), rename, reorder, enable bidirectional K3 switch
+    await driver.click("studio-manage-modes-btn");
+    await driver.waitVisible("mode-manager-modal");
+    await driver.click("mode-add-btn");
+    await driver.waitVisible("mode-add-popover");
+    await driver.click("mode-template-session");
+    await driver.waitHiddenOrDetached("mode-add-popover");
+    await driver.waitVisible("mode-row-2");
+
+    await driver.click("mode-add-btn");
+    await driver.waitVisible("mode-add-popover");
+    await driver.click("mode-template-review");
+    await driver.waitHiddenOrDetached("mode-add-popover");
+    await driver.waitVisible("mode-row-3");
+
+    await driver.click("mode-duplicate-0");
+    await driver.waitVisible("mode-row-4");
+    assert.equal(await driver.count("mode-row-5"), 0, "expected exactly 5 modes before save");
+
+    // Rename mode 0 and reorder via mode-move-up-1 so 自定义主控 moves to index 1
+    await driver.fill("mode-name-input-0", "自定义主控");
+    await driver.click("mode-move-up-1");
+    assert.equal(
+      await driver.inputValue("mode-name-input-1"),
+      "自定义主控",
+      "reordering mode 1 up must move 自定义主控 to index 1"
+    );
+
+    // Enable bidirectional K3 short switch
+    await driver.selectMacOption("mode-switch-select", "k3_short");
+    await driver.waitVisible("mode-bidirectional-switch");
+    await driver.setChecked("mode-bidirectional-switch", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="mode-bidirectional-switch"]\')?.checked === true'
+    );
+    await driver.click("mode-manager-save-btn");
+    await driver.waitHiddenOrDetached("mode-manager-modal");
+
+    {
+      const deadline = Date.now() + 8000;
+      let st = null;
+      while (Date.now() < deadline) {
+        st = await getBackendState();
+        if (st.layers?.length === 5) break;
+        await driver.sleep(60);
+      }
+      assert.equal(st?.layers?.length, 5, "expanding to 5 modes must persist backend layers.length === 5");
+      assert.equal(
+        st.layers.every((l) => l.keys?.[2]?.short === "next_layer" && l.keys?.[2]?.double === "prev_layer"),
+        true,
+        "bidirectional k3_short must bind short=next_layer and double=prev_layer on all 5 layers"
+      );
+    }
+    await driver.waitVisible("layer-tab-4");
+    const customTabText = await driver.innerText("layer-tab-1");
+    assert.match(customTabText, /自定义主控/, `expected custom rename on layer-tab-1, got: ${customTabText}`);
+    await assertStudioFitsCleanly("880x620-dark-5modes");
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "modes-5-dark.png"));
+    }
+    await driver.setViewport(780, 550);
+    await driver.sleep(160);
+    await assertStudioFitsCleanly("780x550-dark-5modes");
+    await driver.setViewport(1080, 760);
+    await driver.sleep(160);
+    await assertStudioFitsCleanly("1080x760-dark-5modes");
+    await driver.setViewport(880, 620);
+    await driver.sleep(160);
+
+    // 7d-4. 1-mode edge case: delete down to 1 mode, delete & switch select disabled, single-mode hint
+    await driver.click("studio-manage-modes-btn");
+    await driver.waitVisible("mode-manager-modal");
+    for (let i = 0; i < 4; i++) {
+      await driver.click("mode-delete-0");
+    }
+    await driver.waitHiddenOrDetached("mode-row-1");
+    const deleteDisabledAtOne = await driver.evalExpr(
+      'Boolean(document.querySelector(\'[data-testid="mode-delete-0"]\')?.disabled)'
+    );
+    assert.equal(deleteDisabledAtOne, true, "mode-delete-0 must be disabled when only 1 mode remains");
+    const switchDisabledAtOne = await driver.evalExpr(
+      'Boolean(document.querySelector(\'[data-testid="mode-switch-select"]\')?.disabled)'
+    );
+    assert.equal(switchDisabledAtOne, true, "mode-switch-select must be disabled when only 1 mode remains");
+    await driver.click("mode-manager-save-btn");
+    await driver.waitHiddenOrDetached("mode-manager-modal");
+    await driver.waitVisible("layer-tab-0");
+    await driver.waitHiddenOrDetached("layer-tab-1");
+    assert.equal((await getBackendState()).layers?.length, 1, "1-mode edge case must persist backend layers.length === 1");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="layer-switch-hint"]\')?.textContent || "").includes("单模式 · 添加更多模式")'
+    );
+    // Clicking hint at 1 mode opens ModeManagerModal directly (not switch-mode-popover)
+    await driver.click("layer-switch-hint");
+    await driver.waitVisible("mode-manager-modal");
+    assert.equal(await driver.count("switch-mode-popover"), 0, "1-mode hint click must open ModeManagerModal, not popover");
+    await driver.click("mode-manager-close-btn");
+    await driver.waitHiddenOrDetached("mode-manager-modal");
+
+    // Restore classic_three_layer before continuing to Stats / Apps / Settings checks
+    await restoreClassicThreeLayer();
+    assert.equal((await getBackendState()).layers?.length, 3, "classic_three_layer restore must have 3 layers");
+
     await driver.click("nav-stats");
     await driver.waitVisible("stats-view");
     await driver.waitVisible("activity-feed");
@@ -1745,6 +2057,53 @@ async function main() {
       await driver.screenshot(path.join(screenshotDir, "scene-picker-light.png"));
       await driver.evalExpr('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
       await driver.waitHiddenOrDetached("scene-picker-modal");
+
+      // Capture Flexible Modes & Switch Popover Light screenshots (880x620)
+      await driver.click("studio-manage-modes-btn");
+      await driver.waitVisible("mode-manager-modal");
+      await driver.waitVisible("mode-row-2");
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "mode-manager-light.png"));
+      await driver.click("mode-delete-2");
+      await driver.waitHiddenOrDetached("mode-row-2");
+      await driver.click("mode-manager-save-btn");
+      await driver.waitHiddenOrDetached("mode-manager-modal");
+      await driver.waitHiddenOrDetached("layer-tab-2");
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "modes-2-light.png"));
+
+      await driver.click("layer-switch-hint");
+      await driver.waitVisible("switch-mode-popover");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "switch-popover-light.png"));
+      await driver.click("switch-mode-option-k3_short");
+      await driver.waitHiddenOrDetached("switch-mode-popover");
+
+      await driver.click("studio-manage-modes-btn");
+      await driver.waitVisible("mode-manager-modal");
+      await driver.click("mode-add-btn");
+      await driver.waitVisible("mode-add-popover");
+      await driver.click("mode-template-session");
+      await driver.waitHiddenOrDetached("mode-add-popover");
+      await driver.click("mode-add-btn");
+      await driver.waitVisible("mode-add-popover");
+      await driver.click("mode-template-review");
+      await driver.waitHiddenOrDetached("mode-add-popover");
+      await driver.click("mode-duplicate-0");
+      await driver.waitVisible("mode-row-4");
+      await driver.fill("mode-name-input-0", "自定义主控");
+      await driver.waitVisible("mode-bidirectional-switch");
+      await driver.setChecked("mode-bidirectional-switch", true);
+      await driver.click("mode-manager-save-btn");
+      await driver.waitHiddenOrDetached("mode-manager-modal");
+      await driver.waitVisible("layer-tab-4");
+      await assertStudioFitsCleanly("880x620-light-5modes");
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "modes-5-light.png"));
+      await restoreClassicThreeLayer();
     } else {
       await driver.click("nav-device");
       await driver.waitVisible("device-studio-view");

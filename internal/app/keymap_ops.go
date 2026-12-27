@@ -172,6 +172,63 @@ func (s *StudioService) ResetLayer(layerIndex int) (StudioState, error) {
 	return s.GetSnapshot(), nil
 }
 
+// UpdateLayers 校验 1..8 层边界、生成唯一图层 ID 并原子替换全部功能层与活动层索引。
+func (s *StudioService) UpdateLayers(layers []LayerView, activeLayer int) (StudioState, error) {
+	// Step 1: 校验提交的功能层数量处于 [MinKeymapLayers, MaxKeymapPresetLayers] 范围。
+	if len(layers) < config.MinKeymapLayers || len(layers) > config.MaxKeymapPresetLayers {
+		return s.GetSnapshot(), fmt.Errorf("功能层数量必须在 %d 到 %d 之间", config.MinKeymapLayers, config.MaxKeymapPresetLayers)
+	}
+
+	// Step 2: 转换视图为配置图层并确保每层具有唯一且非空的标识符。
+	cfgLayers := buildConfigLayersFromViews(layers)
+	ensureUniqueLayerIDs(cfgLayers)
+
+	// Step 3: 委托动作引擎原子更新并广播最新状态快照。
+	if err := s.actionEngine.UpdateLayersWithActive(cfgLayers, activeLayer); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.markDirtyAndBroadcast()
+	return s.GetSnapshot(), nil
+}
+
+// SetLayerSwitchMode 统一将指定的硬件模式切换触发方式应用到全部功能层并持久化。
+func (s *StudioService) SetLayerSwitchMode(mode string, bidirectional bool) (StudioState, error) {
+	// Step 1: 基于当前图层计算应用统一切换模式后的新图层集合。
+	updated, err := config.ApplyLayerSwitchMode(s.actionEngine.Layers(), mode, bidirectional)
+	if err != nil {
+		return s.GetSnapshot(), err
+	}
+
+	// Step 2: 写入动作引擎并广播更新后的完整状态。
+	if err := s.actionEngine.UpdateLayers(updated); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.markDirtyAndBroadcast()
+	return s.GetSnapshot(), nil
+}
+
+// ensureUniqueLayerIDs 为缺失或重复的图层 ID 生成确定性的 mode-1..mode-N 或去重后缀标识。
+func ensureUniqueLayerIDs(layers []config.LayerConfig) {
+	// Step 1: 逐层清洗 ID，空值回退为确定性 mode-N 占位。
+	seen := make(map[string]struct{}, len(layers))
+	for i := range layers {
+		base := strings.ToLower(strings.TrimSpace(layers[i].ID))
+		if base == "" {
+			base = fmt.Sprintf("mode-%d", i+1)
+		}
+		// Step 2: 遇重名时追加 -2/-3/... 后缀保证全列表唯一。
+		candidate := base
+		for suffix := 2; ; suffix++ {
+			if _, exists := seen[candidate]; !exists {
+				break
+			}
+			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		seen[candidate] = struct{}{}
+		layers[i].ID = candidate
+	}
+}
+
 // UpdateLayerKeymap 保存单个功能层的按键短按/双击/长按及旋钮绑定并实时同步双击窗口。
 func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) {
 	// Step 1: 校验层索引并更新层名称与副标题描述。

@@ -2210,3 +2210,86 @@ func TestWaitingApprovalPreviewShowsAppendSendAndConcurrentUpBeforeStart(t *test
 		t.Fatalf("expected 0 HoldKeyDown calls when GestureUp arrived before startPTT, got %d", got)
 	}
 }
+
+func TestUpdateLayersWithActiveAndResetExtraLayers(t *testing.T) {
+	eng, _, _ := setupTestEngine(t)
+
+	// Reject 0 and 9 layers.
+	if err := eng.UpdateLayersWithActive(nil, 0); err == nil {
+		t.Fatalf("expected error for 0 layers")
+	}
+	nine := make([]config.LayerConfig, 9)
+	for i := range nine {
+		nine[i] = config.LayerConfig{ID: "l", Name: "L"}
+	}
+	if err := eng.UpdateLayersWithActive(nine, 0); err == nil {
+		t.Fatalf("expected error for 9 layers")
+	}
+
+	// Single layer clamps activeLayer high/low cleanly.
+	single := []config.LayerConfig{
+		{ID: "solo", Name: "单层", Keys: config.DefaultLayers()[0].Keys, Knob: config.DefaultLayers()[0].Knob},
+	}
+	if err := eng.UpdateLayersWithActive(single, 5); err != nil {
+		t.Fatalf("UpdateLayersWithActive(1, 5): %v", err)
+	}
+	if len(eng.Layers()) != 1 || eng.ActiveLayer() != 0 {
+		t.Fatalf("expected 1 layer with clamped active=0, got len=%d active=%d", len(eng.Layers()), eng.ActiveLayer())
+	}
+
+	// 8 layers with negative activeLayer clamps to 0; valid activeLayer 6 kept.
+	eight := make([]config.LayerConfig, 8)
+	base := config.DefaultLayers()[0]
+	for i := range eight {
+		eight[i] = base
+		eight[i].ID = "mode-extra"
+		eight[i].Name = "扩展模式"
+		if i == 3 {
+			eight[i].ID = "deep-read"
+			eight[i].Name = "长文精读"
+		}
+		if i == 4 {
+			eight[i].ID = "my-custom-5"
+			eight[i].Name = "自定义五"
+		}
+	}
+	if err := eng.UpdateLayersWithActive(eight, -2); err != nil {
+		t.Fatalf("UpdateLayersWithActive(8, -2): %v", err)
+	}
+	if len(eng.Layers()) != 8 || eng.ActiveLayer() != 0 {
+		t.Fatalf("expected 8 layers clamped active=0, got len=%d active=%d", len(eng.Layers()), eng.ActiveLayer())
+	}
+	if err := eng.UpdateLayersWithActive(eight, 6); err != nil {
+		t.Fatalf("UpdateLayersWithActive(8, 6): %v", err)
+	}
+	if eng.ActiveLayer() != 6 {
+		t.Fatalf("expected activeLayer=6, got %d", eng.ActiveLayer())
+	}
+
+	// Mutate 4th (known template ID "deep-read") and 5th (unknown ID "my-custom-5") layers.
+	mutated := eng.Layers()
+	mutated[3].Knob.CW = "command_palette"
+	mutated[4].Knob.CW = "command_palette"
+	if err := eng.UpdateLayersWithActive(mutated, 4); err != nil {
+		t.Fatalf("UpdateLayersWithActive mutated: %v", err)
+	}
+
+	// ResetLayer(3) restores built-in "deep-read" template.
+	if err := eng.ResetLayer(3); err != nil {
+		t.Fatalf("ResetLayer(3): %v", err)
+	}
+	got3 := eng.Layers()[3]
+	if got3.ID != "deep-read" || got3.Knob.DoublePress != "toggle_sidebar" || got3.Knob.CW != "scroll_down" {
+		t.Fatalf("ResetLayer(3) did not restore deep-read template: %+v", got3)
+	}
+
+	// ResetLayer(4) falls back to defaults[0] while preserving layer ID & Name.
+	if err := eng.ResetLayer(4); err != nil {
+		t.Fatalf("ResetLayer(4): %v", err)
+	}
+	got4 := eng.Layers()[4]
+	def0 := config.DefaultLayers()[0]
+	if got4.ID != "my-custom-5" || got4.Name != "自定义五" || got4.Knob.CW != def0.Knob.CW || got4.Knob.DoublePress != def0.Knob.DoublePress {
+		t.Fatalf("ResetLayer(4) did not fall back to defaults[0] preserving ID/Name: got=%+v wantKnob=%+v", got4, def0.Knob)
+	}
+}

@@ -246,7 +246,7 @@ func TestCustomKeymapPresetStoreExportImportAndSecurity(t *testing.T) {
 		t.Fatalf("expected custom- prefixed ID when colliding with built-in, got %q", builtinDedup)
 	}
 
-	// 4. Reject malformed, empty, oversized, wrong-schema, empty-name, and >6-layer imports with Chinese errors.
+	// 4. Reject malformed, empty, oversized, wrong-schema, empty-name, and >8-layer imports with Chinese errors.
 	badInputs := []string{
 		"",
 		"{bad json",
@@ -254,7 +254,7 @@ func TestCustomKeymapPresetStoreExportImportAndSecurity(t *testing.T) {
 		`{"schema":"keymote.keymap-preset/v1","version":99,"preset":{"name":"x","layers":[{}]}}`,
 		`{"name":"","layers":[{"name":"L1"}]}`,
 		`{"name":"Zero","layers":[]}`,
-		`{"name":"TooMany","layers":[{},{},{},{},{},{},{}]}`,
+		`{"name":"TooMany","layers":[{},{},{},{},{},{},{},{},{}]}`,
 		strings.Repeat("a", MaxKeymapPresetImportBytes+16),
 	}
 	for idx, raw := range badInputs {

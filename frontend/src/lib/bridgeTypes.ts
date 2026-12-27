@@ -1,6 +1,7 @@
 import type {
   ActionID,
   AgentStatus,
+  ConcreteLayerSwitchMode,
   ControlIndex,
   CustomProfileInput,
   GestureKind,
@@ -42,6 +43,8 @@ export interface StudioBridge {
   importKeymapPreset(rawJson: string, applyNow: boolean): Promise<StudioState>;
   resetLayer(layerIndex: number): Promise<StudioState>;
   updateLayer(layer: LayerConfig): Promise<StudioState>;
+  updateLayers(layers: LayerConfig[], activeLayer: number): Promise<StudioState>;
+  setLayerSwitchMode(mode: ConcreteLayerSwitchMode, bidirectional: boolean): Promise<StudioState>;
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
   simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState>;
   updatePTTConfig(ptt: PTTConfig): Promise<StudioState>;

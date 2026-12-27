@@ -330,3 +330,119 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 		t.Fatalf("expected 10 presets after deleting custom preset, got %d", len(afterDelSt.KeymapPresets))
 	}
 }
+
+func TestStudioService_UpdateLayersAndSwitchModeHTTPRoutes(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// Helper to build a LayerView slice of given count with optional duplicate/empty IDs.
+	makeViews := func(count int, blankAndDup bool) []LayerView {
+		base := svc.GetSnapshot().Layers[0]
+		out := make([]LayerView, 0, count)
+		for i := 0; i < count; i++ {
+			v := base
+			v.Index = i
+			v.ID = ""
+			v.Name = "模式"
+			if !blankAndDup {
+				v.ID = "custom-mode"
+			} else if i == 1 || i == 2 {
+				v.ID = "dup"
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+
+	// 1. Reject 0 and 9 layers via POST /api/layers.
+	for _, badCount := range []int{0, 9} {
+		body, _ := json.Marshal(map[string]any{"layers": makeViews(badCount, false), "activeLayer": 0})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/layers", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %d layers, got %d body=%s", badCount, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Accept 1 layer (clamps activeLayer 3 -> 0) and 8 layers (unique IDs generated).
+	body1, _ := json.Marshal(map[string]any{"layers": makeViews(1, true), "activeLayer": 3})
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/layers", bytes.NewReader(body1))
+	req1.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("POST /api/layers (1) status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var st1 StudioState
+	if err := json.NewDecoder(rec1.Body).Decode(&st1); err != nil {
+		t.Fatalf("decode st1: %v", err)
+	}
+	if len(st1.Layers) != 1 || st1.ActiveLayer != 0 || st1.Layers[0].ID != "mode-1" {
+		t.Fatalf("unexpected 1-layer state: len=%d active=%d id=%q", len(st1.Layers), st1.ActiveLayer, st1.Layers[0].ID)
+	}
+
+	body8, _ := json.Marshal(map[string]any{"layers": makeViews(8, true), "activeLayer": 5})
+	rec8 := httptest.NewRecorder()
+	req8 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/layers", bytes.NewReader(body8))
+	req8.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec8, req8)
+	if rec8.Code != http.StatusOK {
+		t.Fatalf("POST /api/layers (8) status=%d body=%s", rec8.Code, rec8.Body.String())
+	}
+	var st8 StudioState
+	if err := json.NewDecoder(rec8.Body).Decode(&st8); err != nil {
+		t.Fatalf("decode st8: %v", err)
+	}
+	if len(st8.Layers) != 8 || st8.ActiveLayer != 5 {
+		t.Fatalf("unexpected 8-layer state: len=%d active=%d", len(st8.Layers), st8.ActiveLayer)
+	}
+	seenIDs := make(map[string]bool, 8)
+	for _, lv := range st8.Layers {
+		if lv.ID == "" || seenIDs[lv.ID] {
+			t.Fatalf("expected unique non-empty layer ID, got %q in %+v", lv.ID, st8.Layers)
+		}
+		seenIDs[lv.ID] = true
+	}
+
+	// 3. POST /api/layers/switch-mode supports all 7 concrete modes + bidirectional and rejects invalid/custom.
+	switchCases := []struct {
+		mode      string
+		bidir     bool
+		wantBidir bool
+	}{
+		{config.LayerSwitchKnobLong, false, false},
+		{config.LayerSwitchKnobDouble, false, false},
+		{config.LayerSwitchKnobPress, true, true},
+		{config.LayerSwitchK3Short, true, true},
+		{config.LayerSwitchK3Double, false, false},
+		{config.LayerSwitchK3Long, false, false},
+		{config.LayerSwitchManual, false, false},
+	}
+	for _, tc := range switchCases {
+		body, _ := json.Marshal(map[string]any{"mode": tc.mode, "bidirectional": tc.bidir})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/layers/switch-mode", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/layers/switch-mode (%s) status=%d body=%s", tc.mode, rec.Code, rec.Body.String())
+		}
+		gotMode, gotBidir := config.DetectLayerSwitchMode(svc.actionEngine.Layers())
+		if gotMode != tc.mode || gotBidir != tc.wantBidir {
+			t.Fatalf("after HTTP switch-mode(%s, %v) detect = (%s, %v)", tc.mode, tc.bidir, gotMode, gotBidir)
+		}
+	}
+
+	for _, badMode := range []string{"custom", "unknown"} {
+		body, _ := json.Marshal(map[string]any{"mode": badMode, "bidirectional": false})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/layers/switch-mode", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid switch-mode %q, got %d", badMode, rec.Code)
+		}
+	}
+}

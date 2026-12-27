@@ -65,9 +65,11 @@ func (bc *bridgeContext) registerTargetAndProfileRoutes(mux *http.ServeMux) {
 
 // registerKeymapAndInputRoutes 注册键位层管理、预设库增删改查、输入模拟、PTT 与动作执行路由。
 func (bc *bridgeContext) registerKeymapAndInputRoutes(mux *http.ServeMux) {
-	// Step 1: 注册活动层切换、层更新、层重置与键位预设库管理路由。
+	// Step 1: 注册活动层切换、层更新、批量层更新、统一切层模式、层重置与键位预设库管理路由。
 	mux.HandleFunc("/api/active-layer", bc.handleSetLayer)
 	mux.HandleFunc("/api/layer", bc.handleUpdateLayer)
+	mux.HandleFunc("/api/layers", bc.handleUpdateLayers)
+	mux.HandleFunc("/api/layers/switch-mode", bc.handleSetLayerSwitchMode)
 	mux.HandleFunc("/api/layer/reset", bc.handleResetLayer)
 	mux.HandleFunc("/api/presets/apply", bc.handleApplyKeymapPreset)
 	mux.HandleFunc("/api/presets/save", bc.handleSaveCustomKeymapPreset)
@@ -421,6 +423,34 @@ func (bc *bridgeContext) handleUpdateLayer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	st, err := bc.svc.UpdateLayerKeymap(req)
+	writeStateOrErr(w, st, err)
+}
+
+// handleUpdateLayers 批量替换全部功能层（1..8 层）与当前活动层索引。
+func (bc *bridgeContext) handleUpdateLayers(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 解码图层数组与活动层索引并交由服务校验保存。
+	var req struct {
+		Layers      []LayerView `json:"layers"`
+		ActiveLayer int         `json:"activeLayer"`
+	}
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	st, err := bc.svc.UpdateLayers(req.Layers, req.ActiveLayer)
+	writeStateOrErr(w, st, err)
+}
+
+// handleSetLayerSwitchMode 统一设置所有功能层的硬件模式切换触发方式与双向选项。
+func (bc *bridgeContext) handleSetLayerSwitchMode(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 解码切换模式与双向标志并委托服务更新图层。
+	var req struct {
+		Mode          string `json:"mode"`
+		Bidirectional bool   `json:"bidirectional"`
+	}
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	st, err := bc.svc.SetLayerSwitchMode(req.Mode, req.Bidirectional)
 	writeStateOrErr(w, st, err)
 }
 

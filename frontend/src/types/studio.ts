@@ -14,6 +14,21 @@ export type RoutingMode = "auto_follow" | "locked";
 
 export type KeyMode = "tap_hold" | "push_to_talk";
 
+export type LayerSwitchMode =
+  | "knob_long"
+  | "knob_double"
+  | "knob_press"
+  | "k3_short"
+  | "k3_double"
+  | "k3_long"
+  | "manual"
+  | "custom";
+
+export type ConcreteLayerSwitchMode = Exclude<LayerSwitchMode, "custom">;
+
+export const MIN_KEYMAP_LAYERS = 1;
+export const MAX_KEYMAP_LAYERS = 8;
+
 export type KeymapPresetID =
   | "classic_three_layer"
   | "k3_mode_switch"

@@ -2,8 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
+  LAYER_SWITCH_OPTIONS,
   describeKnobRotaryMode,
   describeLayerSwitchHint,
+  detectLayerSwitchMode,
   formatLayerShortName,
   formatVirtualPreview,
   getPresetShortName,
@@ -13,6 +15,7 @@ import {
   ACTION_BY_ID,
   ACTION_CATALOG,
   type ActionID,
+  type ConcreteLayerSwitchMode,
   type ControlIndex,
   type GestureKind,
   type KeyMode,
@@ -24,6 +27,7 @@ import {
   type TargetSummary,
 } from "../types/studio";
 import Au05Hardware, { type SelectedSlot } from "./Au05Hardware.vue";
+import ModeManagerModal from "./ModeManagerModal.vue";
 import ScenePickerModal from "./ScenePickerModal.vue";
 import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
@@ -42,6 +46,8 @@ const emit = defineEmits<{
   deletePreset: [presetId: string];
   resetLayer: [layerIndex: number];
   updateLayer: [layer: LayerConfig];
+  updateLayers: [layers: LayerConfig[], activeLayer: number];
+  setLayerSwitchMode: [mode: ConcreteLayerSwitchMode, bidirectional: boolean];
   updatePtt: [ptt: PTTConfig];
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   simulateKeyHold: [control: ControlIndex, down: boolean];
@@ -58,10 +64,17 @@ const savedWhisper = ref(false);
 const heldPttControl = ref<ControlIndex | null>(null);
 
 const scenePickerOpen = ref(false);
+const modeManagerOpen = ref(false);
 const moreMenuOpen = ref(false);
 const moreBtnRef = ref<HTMLButtonElement | null>(null);
 const moreMenuRef = ref<HTMLDivElement | null>(null);
 const moreMenuStyle = ref<Record<string, string>>({});
+
+const switchPopoverOpen = ref(false);
+const switchHintBtnRef = ref<HTMLButtonElement | null>(null);
+const switchPopoverRef = ref<HTMLDivElement | null>(null);
+const switchPopoverStyle = ref<Record<string, string>>({});
+const modeScrollTrackRef = ref<HTMLDivElement | null>(null);
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,6 +142,12 @@ async function toggleMoreMenu() {
   updateMoreMenuPosition();
 }
 
+// 从更多菜单打开模式与切换管理弹窗
+function onMoreManageModes() {
+  closeMoreMenu(false);
+  modeManagerOpen.value = true;
+}
+
 // 从更多菜单触发保存当前方案
 function onMoreSavePreset() {
   closeMoreMenu(false);
@@ -153,26 +172,116 @@ function onMoreResetLayer() {
   emit("resetLayer", props.state.activeLayer);
 }
 
-// 捕获 Escape 键收起顶栏更多菜单
+// 计算左底部切换方式快捷浮层锚定在提示按钮上方的固定坐标
+function updateSwitchPopoverPosition() {
+  // Step 1: 读取提示按钮矩形并限定浮层宽度与视口左右边距
+  const btn = switchHintBtnRef.value;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const width = 188;
+  const centerLeft = Math.round(rect.left + rect.width / 2 - width / 2);
+  const left = Math.max(8, Math.min(centerLeft, window.innerWidth - width - 8));
+  const bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6));
+
+  // Step 2: 写入固定定位样式使浮层向上展开
+  switchPopoverStyle.value = {
+    position: "fixed",
+    left: `${left}px`,
+    bottom: `${bottom}px`,
+    width: `${width}px`,
+    transformOrigin: "bottom center",
+  };
+}
+
+// 关闭左底部切换方式快捷浮层并按需归还焦点
+function closeSwitchPopover(restoreFocus = false) {
+  if (!switchPopoverOpen.value) return;
+  switchPopoverOpen.value = false;
+  if (restoreFocus) {
+    switchHintBtnRef.value?.focus();
+  }
+}
+
+// 点击左底部切换提示时展开快捷选择浮层（单模式时直接打开管理弹窗）
+async function onClickLayerSwitchHint() {
+  // Step 1: 单模式直接进入管理弹窗方便用户添加模式
+  if (props.state.layers.length <= 1) {
+    closeMoreMenu(false);
+    modeManagerOpen.value = true;
+    return;
+  }
+  closeMoreMenu(false);
+  if (switchPopoverOpen.value) {
+    closeSwitchPopover(false);
+    return;
+  }
+
+  // Step 2: 定位并打开快捷切换方式浮层
+  updateSwitchPopoverPosition();
+  switchPopoverOpen.value = true;
+  await nextTick();
+  updateSwitchPopoverPosition();
+}
+
+// 在左底部浮层中一键切换全部模式的硬件切换方式
+function onQuickPickSwitchMode(mode: ConcreteLayerSwitchMode) {
+  const preserveBidir =
+    detectedSwitchState.value.bidirectional && (mode === "k3_short" || mode === "knob_press");
+  closeSwitchPopover(false);
+  emit("setLayerSwitchMode", mode, preserveBidir);
+  flashSaved();
+}
+
+// 从左底部快捷浮层进入完整模式与顺序管理弹窗
+function onOpenManagerFromPopover() {
+  closeSwitchPopover(false);
+  modeManagerOpen.value = true;
+}
+
+// 接收模式管理弹窗保存结果并转发到上层桥接调用
+function onSaveModes(layers: LayerConfig[], activeLayer: number) {
+  modeManagerOpen.value = false;
+  emit("updateLayers", layers, activeLayer);
+  flashSaved();
+}
+
+// 捕获 Escape 键收起顶栏更多菜单或左底部切换方式浮层
 function onDocumentKeydown(ev: KeyboardEvent) {
-  if (!moreMenuOpen.value || ev.key !== "Escape") return;
+  // Step 1: 优先关闭左底部切换方式浮层，再检查顶栏更多菜单
+  if (ev.key !== "Escape") return;
+  if (switchPopoverOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeSwitchPopover(true);
+    return;
+  }
+  if (!moreMenuOpen.value) return;
   ev.preventDefault();
   ev.stopPropagation();
   closeMoreMenu(true);
 }
 
-// 点击更多菜单及触发按钮外部时收起浮层
+// 点击浮层及触发按钮外部时收起浮层
 function onDocumentPointerDown(ev: PointerEvent) {
-  if (!moreMenuOpen.value) return;
+  // Step 1: 读取点击目标并分别判断更多菜单与切换方式浮层外部点击
   const target = ev.target as Node | null;
   if (!target) return;
-  if (moreBtnRef.value?.contains(target) || moreMenuRef.value?.contains(target)) return;
-  closeMoreMenu(false);
+  if (moreMenuOpen.value && !moreBtnRef.value?.contains(target) && !moreMenuRef.value?.contains(target)) {
+    closeMoreMenu(false);
+  }
+  if (
+    switchPopoverOpen.value &&
+    !switchHintBtnRef.value?.contains(target) &&
+    !switchPopoverRef.value?.contains(target)
+  ) {
+    closeSwitchPopover(false);
+  }
 }
 
-// 窗口尺寸变化时关闭更多操作浮层
+// 窗口尺寸变化时关闭更多操作与切换方式浮层
 function onWindowResize() {
   closeMoreMenu(false);
+  closeSwitchPopover(false);
 }
 
 onMounted(() => {
@@ -237,14 +346,30 @@ const slotTabs: { id: SelectedSlot; label: string }[] = [
   { id: "key2", label: "K3" },
 ];
 
-const layerSwitchHint = computed(() => describeLayerSwitchHint(currentLayer.value));
+const layerSwitchHint = computed(() =>
+  describeLayerSwitchHint(currentLayer.value, props.state.layers.length)
+);
 
-// 点击左底部切模式提示时直接跳转到对应物理控件的配置面板
-function focusLayerSwitchSlot() {
-  if (layerSwitchHint.value.slot) {
-    selectedSlot.value = layerSwitchHint.value.slot;
+const detectedSwitchState = computed(() => detectLayerSwitchMode(props.state.layers));
+
+const modeSegWidthClass = computed(() => {
+  const count = props.state.layers.length;
+  if (count <= 2) return "w-[138px] min-[840px]:w-[168px]";
+  if (count === 3) return "w-[178px] min-[840px]:w-[218px]";
+  return "w-[216px] min-[840px]:w-[264px]";
+});
+
+// 当模式数量在 5..8 档滚动模式时，自动将当前活动模式标签滚入可视区域
+watch(
+  () => [props.state.activeLayer, props.state.layers.length],
+  async ([activeIdx, count]) => {
+    if (count < 5) return;
+    await nextTick();
+    const container = modeScrollTrackRef.value;
+    const activeBtn = container?.querySelector<HTMLElement>(`[data-testid="layer-tab-${activeIdx}"]`);
+    activeBtn?.scrollIntoView({ inline: "nearest", block: "nearest" });
   }
-}
+);
 
 const selectedSlotIndex = computed(() =>
   Math.max(0, slotTabs.findIndex((t) => t.id === selectedSlot.value))
@@ -610,17 +735,17 @@ function onRealTestPTTUp() {
       class="meso-studio-container flex min-h-0 flex-1 flex-col overflow-hidden"
       style="max-height: clamp(460px, 96cqh, 610px);"
     >
-      <!-- Top Control Bar (Single Calm Row: Scene Trigger | Layer Segmented + Overflow Menu) -->
+      <!-- Top Control Bar (Single Calm Row: Scene Trigger | Adaptive Mode Switcher + Manage + Overflow) -->
       <div class="flex shrink-0 items-center justify-between gap-2 px-5 pt-2 pb-2.5">
-        <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 flex-1 items-center gap-2">
           <!-- Scene Picker Trigger Pill -->
           <button
             type="button"
             data-testid="studio-scene-trigger"
             aria-haspopup="dialog"
             :aria-expanded="scenePickerOpen"
-            class="studio-scene-trigger ui-pressable inline-flex h-[30px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium cursor-pointer"
-            @click="closeMoreMenu(false); scenePickerOpen = true"
+            class="studio-scene-trigger ui-pressable inline-flex h-[30px] max-w-[152px] shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium cursor-pointer"
+            @click="closeMoreMenu(false); closeSwitchPopover(false); scenePickerOpen = true"
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" class="shrink-0 text-[var(--p-text-2)]" aria-hidden="true">
               <rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.3" />
@@ -648,12 +773,32 @@ function onRealTestPTTUp() {
 
           <span class="h-3.5 w-px shrink-0 bg-[var(--p-line)]" aria-hidden="true" />
 
-          <!-- Layer / Mode Segmented Control -->
+          <!-- Adaptive Mode Switcher: 1 Mode Pill / 2..4 Segmented Glide / 5..8 Scrollable Track -->
           <div
+            v-if="state.layers.length <= 1"
+            role="tablist"
+            aria-label="按键功能层"
+            data-testid="layer-switcher"
+            class="flex h-[30px] shrink-0 items-center rounded-[8px] px-2.5 text-[13px] font-medium"
+            style="background: var(--p-field); color: var(--p-text); box-shadow: inset 0 0 0 0.5px var(--p-line-subtle);"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-testid="layer-tab-0"
+              class="truncate whitespace-nowrap text-[13px] font-medium text-[var(--p-text)]"
+            >
+              {{ formatLayerShortName(state.layers[0], 0) }}
+            </button>
+          </div>
+
+          <div
+            v-else-if="state.layers.length <= 4"
             class="seg-track h-[30px] shrink-0"
-            :class="state.layers.length <= 2 ? 'w-[148px] min-[840px]:w-[178px]' : 'w-[188px] min-[840px]:w-[228px]'"
+            :class="modeSegWidthClass"
             :style="{
-              '--seg-count': Math.max(1, state.layers.length),
+              '--seg-count': state.layers.length,
               '--seg-index': Math.min(state.activeLayer, Math.max(0, state.layers.length - 1)),
             }"
             role="tablist"
@@ -668,13 +813,49 @@ function onRealTestPTTUp() {
               role="tab"
               :aria-selected="state.activeLayer === idx"
               :data-testid="`layer-tab-${idx}`"
-              class="seg-btn"
+              class="seg-btn min-w-0 px-1"
+              :class="state.activeLayer === idx ? 'is-active' : ''"
+              @click="emit('selectLayer', idx)"
+            >
+              <span class="truncate">{{ formatLayerShortName(layer, idx) }}</span>
+            </button>
+          </div>
+
+          <div
+            v-else
+            ref="modeScrollTrackRef"
+            class="mode-scroll-track h-[30px] min-w-0 flex-1 max-w-[320px]"
+            role="tablist"
+            aria-label="按键功能层"
+            data-testid="layer-switcher"
+          >
+            <button
+              v-for="(layer, idx) in state.layers"
+              :key="layer.id ?? layer.index"
+              type="button"
+              role="tab"
+              :aria-selected="state.activeLayer === idx"
+              :data-testid="`layer-tab-${idx}`"
+              class="mode-scroll-tab"
               :class="state.activeLayer === idx ? 'is-active' : ''"
               @click="emit('selectLayer', idx)"
             >
               {{ formatLayerShortName(layer, idx) }}
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="studio-manage-modes-btn"
+            title="管理模式数量与切换方式"
+            aria-label="管理模式数量与切换方式"
+            class="studio-manage-btn ui-pressable inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] text-[var(--p-text-2)] cursor-pointer"
+            @click="closeMoreMenu(false); closeSwitchPopover(false); modeManagerOpen = true"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
 
         <div class="flex shrink-0 items-center gap-1.5">
@@ -863,14 +1044,33 @@ function onRealTestPTTUp() {
               </div>
               <button
                 v-else
+                ref="switchHintBtnRef"
                 key="idle"
                 type="button"
                 data-testid="layer-switch-hint"
-                class="ui-pressable rounded-full px-2 py-0.5 text-[11.5px] text-[var(--p-text-3)] hover:text-[var(--p-text-2)]"
-                :class="layerSwitchHint.slot ? 'cursor-pointer' : 'cursor-default'"
-                @click="focusLayerSwitchSlot"
+                aria-haspopup="menu"
+                :aria-expanded="switchPopoverOpen"
+                class="ui-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] text-[var(--p-text-3)] hover:bg-[var(--p-hover)] hover:text-[var(--p-text-2)] cursor-pointer"
+                @click="onClickLayerSwitchHint"
               >
-                {{ layerSwitchHint.label }}
+                <span>{{ layerSwitchHint.label }}</span>
+                <svg
+                  v-if="state.layers.length > 1"
+                  width="10"
+                  height="10"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  class="shrink-0 opacity-75"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3.8 5.4L7 8.6l3.2-3.2"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
               </button>
             </Transition>
           </div>
@@ -1238,6 +1438,15 @@ function onRealTestPTTUp() {
       </div>
     </div>
 
+    <!-- Mode Manager Modal -->
+    <ModeManagerModal
+      :open="modeManagerOpen"
+      :layers="state.layers"
+      :active-layer="state.activeLayer"
+      @close="modeManagerOpen = false"
+      @save="onSaveModes"
+    />
+
     <!-- Centered Scene Picker Modal -->
     <ScenePickerModal
       :open="scenePickerOpen"
@@ -1252,6 +1461,66 @@ function onRealTestPTTUp() {
       @delete-preset="emit('deletePreset', $event)"
     />
 
+    <!-- Left Plinth 1-Click Switch Mode Popover -->
+    <Teleport to="body">
+      <Transition name="popover-fade">
+        <div
+          v-if="switchPopoverOpen"
+          ref="switchPopoverRef"
+          role="menu"
+          aria-label="选择硬件切换方式"
+          data-side="top"
+          data-testid="switch-mode-popover"
+          class="meso-popover-menu"
+          :style="switchPopoverStyle"
+        >
+          <button
+            v-for="opt in LAYER_SWITCH_OPTIONS"
+            :key="opt.value"
+            type="button"
+            role="menuitemradio"
+            :aria-checked="detectedSwitchState.mode === opt.value"
+            :data-testid="`switch-mode-option-${opt.value}`"
+            class="meso-popover-item"
+            :style="detectedSwitchState.mode === opt.value ? { color: 'var(--p-accent)' } : undefined"
+            @click="onQuickPickSwitchMode(opt.value)"
+          >
+            <span>{{ opt.label }}</span>
+            <svg
+              v-if="detectedSwitchState.mode === opt.value"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              class="shrink-0"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.5 6.3L4.9 8.7L9.5 3.6"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="switch-mode-manage-btn"
+            class="meso-popover-item"
+            style="color: var(--p-text-2);"
+            @click="onOpenManagerFromPopover"
+          >
+            <span>管理模式与顺序...</span>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
+
     <!-- Top-Right Concentric Meso Overflow Menu -->
     <Teleport to="body">
       <Transition name="popover-fade">
@@ -1265,6 +1534,16 @@ function onRealTestPTTUp() {
           class="meso-popover-menu"
           :style="moreMenuStyle"
         >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="studio-more-manage-modes-btn"
+            class="meso-popover-item"
+            @click="onMoreManageModes"
+          >
+            <span>管理模式与切换...</span>
+          </button>
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
           <button
             type="button"
             role="menuitem"
@@ -1316,5 +1595,15 @@ function onRealTestPTTUp() {
 
 .studio-scene-trigger:hover {
   background: var(--p-field-hover);
+}
+
+.studio-manage-btn {
+  background: var(--p-field);
+  box-shadow: var(--p-ring);
+}
+
+.studio-manage-btn:hover {
+  background: var(--p-field-hover);
+  color: var(--p-text);
 }
 </style>

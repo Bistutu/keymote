@@ -35,9 +35,22 @@ const activeLayerName = computed(() =>
 
 const activeModeTooltip = computed(() => {
   const rotary = describeKnobRotaryMode(activeLayerConfig.value);
-  const hint = describeLayerSwitchHint(activeLayerConfig.value).label;
+  const count = props.state.layers.length;
+  if (count <= 1) {
+    return `当前旋钮模式：${rotary} · 单模式（点击打开按键配置）`;
+  }
+  const hint = describeLayerSwitchHint(activeLayerConfig.value, count).label;
   return `当前旋钮模式：${rotary} · 点击切换（${hint}）`;
 });
+
+// 点击首页模式胶囊：单模式时进入设备配置页，多模式时循环切换模式
+function onModePillClick() {
+  if (props.state.layers.length <= 1) {
+    emit("openDevice");
+    return;
+  }
+  emit("cycleLayer");
+}
 
 const greeting = computed(() => getTimeGreeting());
 
@@ -315,7 +328,7 @@ onUnmounted(() => {
             data-testid="home-mode-pill"
             :title="activeModeTooltip"
             class="home-mode-pill ui-pressable inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
-            @click="emit('cycleLayer')"
+            @click="onModePillClick"
           >
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" class="shrink-0 opacity-85" aria-hidden="true">
               <path
@@ -327,6 +340,12 @@ onUnmounted(() => {
               />
             </svg>
             <span>{{ activeLayerName }}</span>
+            <span
+              v-if="state.layers.length >= 4"
+              class="text-[11px] opacity-70 tabular-nums"
+            >
+              {{ state.activeLayer + 1 }}/{{ state.layers.length }}
+            </span>
           </button>
 
           <button

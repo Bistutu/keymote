@@ -18,7 +18,8 @@ const (
 	KeymapPresetBundleSchema   = "keymote.keymap-preset/v1"
 	KeymapPresetBundleVersion  = 1
 	MaxKeymapPresetImportBytes = 256 * 1024
-	MaxKeymapPresetLayers      = 6
+	MinKeymapLayers            = 1
+	MaxKeymapPresetLayers      = 8
 )
 
 // KeymapPresetBundle 定义可分享、可导入的版本化键位预设 JSON 包结构。
@@ -192,7 +193,7 @@ func (s *Store) UniqueCustomKeymapPresetID(baseID, fallbackName string) string {
 
 // ValidateCustomKeymapPreset 校验并规范化用户自定义键位预设，禁止碰撞内置 ID 或越界层数。
 func ValidateCustomKeymapPreset(p *KeymapPreset) error {
-	// Step 1: 校验非空指针、预设名称长度与图层数量边界（1..6 层）。
+	// Step 1: 校验非空指针、预设名称长度与图层数量边界（1..8 层）。
 	if p == nil {
 		return errors.New("键位预设不能为空")
 	}
@@ -203,8 +204,8 @@ func ValidateCustomKeymapPreset(p *KeymapPreset) error {
 	if utf8.RuneCountInString(p.Name) > 64 {
 		return errors.New("预设名称不能超过 64 个字符")
 	}
-	if len(p.Layers) == 0 || len(p.Layers) > MaxKeymapPresetLayers {
-		return fmt.Errorf("键位预设至少需要 1 个功能层，且不能超过 %d 层", MaxKeymapPresetLayers)
+	if len(p.Layers) < MinKeymapLayers || len(p.Layers) > MaxKeymapPresetLayers {
+		return fmt.Errorf("键位预设至少需要 %d 个功能层，且不能超过 %d 层", MinKeymapLayers, MaxKeymapPresetLayers)
 	}
 
 	// Step 2: 规范化并校验预设 ID 格式，拒绝与任何内置预设 ID 碰撞。

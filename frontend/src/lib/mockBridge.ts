@@ -1,9 +1,12 @@
 import {
   ACTION_BY_ID,
+  MAX_KEYMAP_LAYERS,
+  MIN_KEYMAP_LAYERS,
   getStatusMeta,
   type ActionID,
   type ActivityEntry,
   type AgentStatus,
+  type ConcreteLayerSwitchMode,
   type ControlIndex,
   type CustomProfileInput,
   type GestureKind,
@@ -37,7 +40,12 @@ import {
   createInitialMockState,
   createPresetLayers,
 } from "./mockData.ts";
-import { resolveLayerPreviews, resolveUsageStats } from "./studioHelpers.ts";
+import {
+  LAYER_SWITCH_OPTIONS,
+  applyLayerSwitchModeClient,
+  resolveLayerPreviews,
+  resolveUsageStats,
+} from "./studioHelpers.ts";
 
 // 独立预览与测试使用的内存态 MockBridge，保持无上限单调统计与后端语义一致
 export class MockBridge implements StudioBridge {
@@ -710,6 +718,62 @@ export class MockBridge implements StudioBridge {
       this.state.layers[idx] = JSON.parse(JSON.stringify(layer)) as LayerConfig;
       this.state.keymapPreset = "custom";
     }
+    return this.emit();
+  }
+
+  // 整体保存 1..8 档模式列表并钳位当前活动模式索引
+  async updateLayers(layers: LayerConfig[], activeLayer: number): Promise<StudioState> {
+    // Step 1: 校验模式数量必须在 1..8 范围内
+    if (!Array.isArray(layers) || layers.length < MIN_KEYMAP_LAYERS || layers.length > MAX_KEYMAP_LAYERS) {
+      throw new Error(`模式数量必须在 ${MIN_KEYMAP_LAYERS} 到 ${MAX_KEYMAP_LAYERS} 之间`);
+    }
+
+    // Step 2: 深拷贝并规整连续索引，钳位活动层并记录修改活动
+    const normalized = (JSON.parse(JSON.stringify(layers)) as LayerConfig[]).map((layer, idx) => ({
+      ...layer,
+      index: idx,
+    }));
+    this.state.layers = normalized;
+    this.state.activeLayer = Math.max(0, Math.min(normalized.length - 1, Math.floor(activeLayer)));
+    this.state.keymapPreset = "custom";
+
+    const target = this.getTarget(this.state.activeTargetId);
+    this.pushActivity({
+      source: "ui",
+      control: "模式管理",
+      gesture: "保存模式",
+      layerIndex: this.state.activeLayer,
+      targetId: target.id,
+      targetName: target.name,
+      actionId: "custom",
+      actionLabel: `已更新模式列表（共 ${normalized.length} 档）`,
+      ok: true,
+      message: normalized.map((l) => l.name).join(" · "),
+    });
+    return this.emit();
+  }
+
+  // 将统一的硬件模式切换触发方式同步应用到所有模式
+  async setLayerSwitchMode(mode: ConcreteLayerSwitchMode, bidirectional: boolean): Promise<StudioState> {
+    // Step 1: 调用统一客户端映射逻辑改写所有功能层的切层绑定
+    this.state.layers = applyLayerSwitchModeClient(this.state.layers, mode, bidirectional);
+    this.state.keymapPreset = "custom";
+
+    // Step 2: 写入切换方式变更记录并广播最新快照
+    const meta = LAYER_SWITCH_OPTIONS.find((opt) => opt.value === mode);
+    const target = this.getTarget(this.state.activeTargetId);
+    this.pushActivity({
+      source: "ui",
+      control: "切换方式",
+      gesture: meta?.label ?? mode,
+      layerIndex: this.state.activeLayer,
+      targetId: target.id,
+      targetName: target.name,
+      actionId: "custom",
+      actionLabel: `切换方式已改为：${meta?.label ?? mode}`,
+      ok: true,
+      message: bidirectional && this.state.layers.length >= 3 ? "已启用双击返回上一模式" : "已同步到所有模式",
+    });
     return this.emit();
   }
 

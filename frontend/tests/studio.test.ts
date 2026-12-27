@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MockBridge } from "../src/lib/mockBridge.ts";
 import { BUILTIN_KEYMAP_PRESETS, createDefaultLayers, createInitialMockState, createPresetLayers } from "../src/lib/mockData.ts";
+import { MODE_TEMPLATES, createLayerFromTemplate, duplicateLayer } from "../src/lib/layerTemplates.ts";
 import {
+  LAYER_SWITCH_OPTIONS,
+  applyLayerSwitchModeClient,
   buildSmartScenarios,
   captureShortcutFromKeyEvent,
   describeKnobRotaryMode,
   describeLayerSwitchHint,
+  detectLayerSwitchMode,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
@@ -661,5 +665,179 @@ describe("studioHelpers", () => {
       au05DeviceName: "AU05",
       warmupActive: true,
     });
+  });
+
+  it("maps legacy layer IDs only when unedited so custom user renames display immediately", () => {
+    const base: LayerConfig = createDefaultLayers()[0];
+    assert.equal(formatLayerShortName(base, 0), "助手");
+    assert.equal(formatLayerShortName({ ...base, name: "" }, 0), "助手");
+    assert.equal(formatLayerShortName({ ...base, name: "助手" }, 0), "助手");
+    assert.equal(formatLayerShortName({ ...base, name: "我的调试" }, 0), "我的调试");
+    assert.equal(formatLayerShortName({ ...createDefaultLayers()[1], name: "双屏切换" }, 1), "双屏切换");
+    assert.equal(formatLayerShortName({ ...createDefaultLayers()[2], name: "终端面板" }, 2), "终端面板");
+    assert.equal(formatLayerShortName(base, 0), "助手");
+    assert.equal(describeLayerSwitchHint(base, 1).label, "单模式 · 添加更多模式");
+
+    // 剥离后端快照或历史重排叠加的多个 Layer N 前缀
+    assert.equal(
+      formatLayerShortName({ ...base, id: "custom-copy", name: "Layer 5: Layer 1: 活跃 Agent 副本" }, 4),
+      "活跃 Agent 副本"
+    );
+    const prefixedSource: LayerConfig = { ...base, name: "Layer 1: 活跃 Agent" };
+    const dupClean = duplicateLayer(prefixedSource, [prefixedSource]);
+    assert.equal(dupClean.name, "活跃 Agent 副本");
+  });
+
+  it("detects layer switch modes accurately across all 8 built-in presets, manual, and custom", () => {
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("classic_three_layer")), {
+      mode: "knob_long",
+      bidirectional: false,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("k3_mode_switch")), {
+      mode: "k3_short",
+      bidirectional: true,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("k3_dual_mode")), {
+      mode: "k3_short",
+      bidirectional: true,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("multi_agent_commander")), {
+      mode: "k3_short",
+      bidirectional: false,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("vibe_coding_review")), {
+      mode: "knob_long",
+      bidirectional: false,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("voice_dictation_first")), {
+      mode: "knob_long",
+      bidirectional: false,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("deep_reading_focus")), {
+      mode: "knob_long",
+      bidirectional: false,
+    });
+    assert.deepEqual(detectLayerSwitchMode(createPresetLayers("terminal_workflow")), {
+      mode: "knob_long",
+      bidirectional: false,
+    });
+
+    const manualLayers = applyLayerSwitchModeClient(createDefaultLayers(), "manual", false);
+    assert.deepEqual(detectLayerSwitchMode(manualLayers), { mode: "manual", bidirectional: false });
+    assert.equal(describeLayerSwitchHint(manualLayers[0], 3).label, "菜单栏切模式");
+
+    const customK1 = applyLayerSwitchModeClient(createDefaultLayers(), "manual", false);
+    customK1[0].keys[0] = { label: "自定义", mode: "tap_hold", short: "next_layer", double: "none", long: "focus" };
+    assert.equal(detectLayerSwitchMode(customK1).mode, "custom");
+  });
+
+  it("applies all 7 switch modes cleanly with bidirectional support and PTT preservation", () => {
+    assert.equal(LAYER_SWITCH_OPTIONS.length, 7);
+    const seed = createPresetLayers("k3_mode_switch");
+
+    for (const opt of LAYER_SWITCH_OPTIONS) {
+      const bidir = opt.value === "k3_short" || opt.value === "knob_press";
+      const applied = applyLayerSwitchModeClient(seed, opt.value, bidir);
+      assert.equal(applied.length, 3);
+      assert.deepEqual(detectLayerSwitchMode(applied), { mode: opt.value, bidirectional: bidir });
+      // K1 PTT 槽位在全部 7 种切换方式下均保持不被覆盖
+      assert.equal(applied[0].keys[0].mode, "push_to_talk");
+      assert.equal(describeLayerSwitchHint(applied[0], applied.length).label, opt.shortHint);
+    }
+
+    // 2 档时启用 bidirectional 不应写入 prev_layer
+    const twoLayers = seed.slice(0, 2);
+    const twoApplied = applyLayerSwitchModeClient(twoLayers, "k3_short", true);
+    assert.equal(twoApplied[0].keys[2].double, "none");
+    assert.equal(twoApplied[1].keys[2].double, "none");
+
+    // 从 k3_short 切到 knob_long 时重置 K3 文案为“取消 / 停止”并清除切层动作
+    const cleared = applyLayerSwitchModeClient(seed, "knob_long", false);
+    assert.equal(cleared[0].keys[2].short, "smart_cancel");
+    assert.equal(cleared[0].keys[2].label, "取消 / 停止");
+    assert.equal(cleared[0].keys[2].double, "none");
+    assert.equal(cleared[0].knob.longPress, "next_layer");
+
+    // K3 若原本是 PTT，切到 k3_short 时应切换为 tap_hold 以保证切换生效
+    const pttOnK3 = createDefaultLayers();
+    pttOnK3[0].keys[2] = { label: "语音", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" };
+    const k3Switched = applyLayerSwitchModeClient(pttOnK3, "k3_short", false);
+    assert.equal(k3Switched[0].keys[2].mode, "tap_hold");
+    assert.equal(k3Switched[0].keys[2].short, "next_layer");
+    assert.equal(k3Switched[0].keys[2].label, "切换模式");
+  });
+
+  it("creates unique layers from all 5 templates and duplicates existing layers cleanly", () => {
+    assert.deepEqual(
+      MODE_TEMPLATES.map((t) => t.id),
+      ["scroll", "session", "app", "workspace", "review"]
+    );
+    const existing = createPresetLayers("k3_mode_switch");
+    const added = createLayerFromTemplate("scroll", existing, "k3_short", true);
+    assert.notEqual(added.id, existing[0].id);
+    assert.equal(added.name, "对话滚动 2");
+    assert.equal(added.keys[2].short, "next_layer");
+    assert.equal(added.keys[2].double, "prev_layer");
+
+    const review = createLayerFromTemplate("review", [...existing, added], "knob_double", false);
+    assert.equal(review.knob.doublePress, "next_layer");
+
+    const dup1 = duplicateLayer(existing[0], existing);
+    assert.equal(dup1.name, "对话滚动 副本");
+    assert.notEqual(dup1.id, existing[0].id);
+    const dup2 = duplicateLayer(dup1, [...existing, dup1]);
+    assert.notEqual(dup2.id, dup1.id);
+    assert.notEqual(dup2.name, dup1.name);
+  });
+
+  it("validates 1..8 flexible layers and syncs switch modes via MockBridge", async () => {
+    const bridge = new MockBridge();
+    const initial = await bridge.getState();
+
+    // 0 档与 9 档均应被拒绝
+    await assert.rejects(() => bridge.updateLayers([], 0));
+    const nine = Array.from({ length: 9 }, (_, i) => ({
+      ...JSON.parse(JSON.stringify(initial.layers[0])),
+      id: `m-${i}`,
+      name: `模式 ${i + 1}`,
+      index: i,
+    })) as LayerConfig[];
+    await assert.rejects(() => bridge.updateLayers(nine, 0));
+
+    // 1 档与 2 档与 5 档与 8 档均正常保存并钳位 activeLayer
+    const one = await bridge.updateLayers([initial.layers[0]], 4);
+    assert.equal(one.layers.length, 1);
+    assert.equal(one.activeLayer, 0);
+    assert.equal(one.keymapPreset, "custom");
+
+    const two = await bridge.updateLayers(initial.layers.slice(0, 2), 1);
+    assert.equal(two.layers.length, 2);
+    assert.equal(two.activeLayer, 1);
+
+    const fiveLayers = [
+      ...initial.layers,
+      createLayerFromTemplate("review", initial.layers, "k3_short", true),
+      createLayerFromTemplate("session", initial.layers, "k3_short", true),
+    ];
+    const five = await bridge.updateLayers(fiveLayers, 3);
+    assert.equal(five.layers.length, 5);
+    assert.equal(five.activeLayer, 3);
+
+    const eightLayers = Array.from({ length: 8 }, (_, i) => ({
+      ...JSON.parse(JSON.stringify(initial.layers[0])),
+      id: `m8-${i}`,
+      name: `档位 ${i + 1}`,
+      index: i,
+    })) as LayerConfig[];
+    const eight = await bridge.updateLayers(eightLayers, 7);
+    assert.equal(eight.layers.length, 8);
+    assert.equal(eight.activeLayer, 7);
+
+    const switched = await bridge.setLayerSwitchMode("k3_short", true);
+    assert.deepEqual(detectLayerSwitchMode(switched.layers), {
+      mode: "k3_short",
+      bidirectional: true,
+    });
+    assert.equal(switched.keymapPreset, "custom");
   });
 });
