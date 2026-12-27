@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, toRef, watch } from "vue";
+import { useDialogFocus } from "../lib/useDialogFocus";
 import type { KeymapPresetInfo, SaveKeymapPresetRequest } from "../types/studio";
 import MacSwitch from "./ui/MacSwitch.vue";
 
@@ -16,10 +17,12 @@ const props = withDefaults(
     exportFileId: string;
     busy?: boolean;
     errorMessage?: string;
+    restoreFocusSelector?: string | null;
   }>(),
   {
     busy: false,
     errorMessage: "",
+    restoreFocusSelector: null,
   }
 );
 
@@ -29,6 +32,7 @@ const emit = defineEmits<{
   import: [rawJson: string, applyNow: boolean];
 }>();
 
+const dialogRef = ref<HTMLDivElement | null>(null);
 const nameInputRef = ref<HTMLInputElement | null>(null);
 const importTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
@@ -41,10 +45,20 @@ const localError = ref("");
 const copied = ref(false);
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-let previouslyFocused: HTMLElement | null = null;
 
-// 按弹窗模式重置表单状态并在打开时聚焦首个控件
-async function syncOnOpen() {
+useDialogFocus({
+  open: toRef(props, "open"),
+  dialogRef,
+  initialFocus: () => {
+    if (props.mode === "save") return nameInputRef.value;
+    if (props.mode === "import") return importTextareaRef.value;
+    return null;
+  },
+  restoreFocusSelector: () => props.restoreFocusSelector,
+});
+
+// 按弹窗模式重置表单状态
+function syncOnOpen() {
   // Step 1: 清理临时校验错误并按模式回填表单初值
   localError.value = "";
   copied.value = false;
@@ -55,23 +69,12 @@ async function syncOnOpen() {
     importRawJson.value = "";
     importApplyNow.value = true;
   }
-
-  // Step 2: 等待弹窗挂载后自动将焦点移入主输入控件
-  await nextTick();
-  if (props.mode === "save") nameInputRef.value?.focus();
-  else if (props.mode === "import") importTextareaRef.value?.focus();
 }
 
 watch(
   () => [props.open, props.mode, props.editingPreset?.id] as const,
   ([isOpen]) => {
-    if (isOpen) {
-      previouslyFocused = document.activeElement as HTMLElement | null;
-      syncOnOpen();
-    } else if (previouslyFocused) {
-      previouslyFocused.focus();
-      previouslyFocused = null;
-    }
+    if (isOpen) syncOnOpen();
   },
   { immediate: true }
 );
@@ -200,6 +203,7 @@ function downloadExportJson() {
         @click.self="!busy && emit('close')"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           class="modal-panel w-full max-w-[460px] rounded-[14px] bg-[var(--p-elevated)] p-5"

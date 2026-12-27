@@ -28,9 +28,7 @@ import { MockBridge } from "./mockBridge";
 
 export type { BridgeMode, StudioBridge } from "./bridgeTypes";
 
-export type ExtendedStudioBridge = StudioBridge & {
-  selectAU05AudioInput(): Promise<StudioState>;
-};
+export type ExtendedStudioBridge = StudioBridge;
 
 const httpBaseUrl = (import.meta.env.VITE_BRIDGE_HTTP_URL as string | undefined)?.replace(/\/+$/, "");
 const httpBridgeToken = (import.meta.env.VITE_BRIDGE_HTTP_TOKEN as string | undefined)?.trim() || "";
@@ -569,10 +567,10 @@ class HttpBridge implements StudioBridge {
 }
 
 // 按运行环境自动创建 MyGo / HTTP / Mock 状态桥接实例
-export function createStudioBridge(): ExtendedStudioBridge {
+export function createStudioBridge(): StudioBridge {
   if (isMyGo()) return new MyGoBridge();
   if (httpBaseUrl) return new HttpBridge(httpBaseUrl, httpBridgeToken);
   return new MockBridge();
 }
 
-export const studioBridge: ExtendedStudioBridge = createStudioBridge();
+export const studioBridge: StudioBridge = createStudioBridge();

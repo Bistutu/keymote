@@ -45,6 +45,7 @@ export interface StudioBridge {
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
   simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState>;
   updatePTTConfig(ptt: PTTConfig): Promise<StudioState>;
+  selectAU05AudioInput(): Promise<StudioState>;
   executeAction(targetId: string, actionId: ActionID): Promise<StudioState>;
   simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState>;
   saveCustomProfile(profile: CustomProfileInput): Promise<StudioState>;

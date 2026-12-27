@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, toRef, watch } from "vue";
 import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
   buildSmartScenarios,
   getPresetShortName,
   getPresetTagline,
 } from "../lib/studioHelpers";
+import { useDialogFocus } from "../lib/useDialogFocus";
 import type { KeymapPresetInfo, LayerConfig } from "../types/studio";
 
 type LibraryTab = "builtin" | "custom";
@@ -31,6 +32,13 @@ const cardMenuPreset = ref<KeymapPresetInfo | null>(null);
 const popoverStyle = ref<Record<string, string>>({});
 const popoverSide = ref<"top" | "bottom">("bottom");
 const popoverRef = ref<HTMLDivElement | null>(null);
+const dialogRef = ref<HTMLDivElement | null>(null);
+
+useDialogFocus({
+  open: toRef(props, "open"),
+  dialogRef,
+  trapDisabled: () => Boolean(cardMenuPreset.value),
+});
 
 const allPresets = computed<KeymapPresetInfo[]>(() =>
   props.presets && props.presets.length > 0 ? props.presets : BUILTIN_KEYMAP_PRESETS
@@ -203,6 +211,7 @@ onUnmounted(() => {
         @click.self="closeCardMenu(); emit('close')"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="scene-picker-title"

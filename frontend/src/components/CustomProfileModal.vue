@@ -249,7 +249,7 @@ function submit() {
         class="fixed inset-0 z-50 flex items-center justify-center p-4"
         style="background: var(--ui-scrim);"
         data-testid="custom-profile-modal"
-        @click.self="emit('close')"
+        @click.self="!saving && emit('close')"
       >
         <!-- Concentric macOS Sequoia 14px Modal Sheet -->
         <div

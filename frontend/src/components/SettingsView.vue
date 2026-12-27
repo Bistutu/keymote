@@ -116,19 +116,28 @@ const imeSettleOptions: MacSelectOption[] = [
 ];
 const pttPreset = ref("right_opt");
 const pttCustomKey = ref("");
+let lastSyncedPttKeys = "";
+
+// 仅在服务端 triggerKeys 实际变化时同步本地热键表单，避免无关广播清空自定义输入
+function syncPttTriggerFields(ptt: PTTConfig, force = false) {
+  // Step 1: 计算当前规范触发键串并跳过无变化广播
+  const joined = (ptt.triggerKeys ?? ["right_opt"]).join("+");
+  if (!force && joined === lastSyncedPttKeys) return;
+  lastSyncedPttKeys = joined;
+
+  // Step 2: 匹配内置选项或切换至自定义输入模式
+  if (["right_opt", "fn", "right_cmd", "left_opt"].includes(joined)) {
+    pttPreset.value = joined;
+    pttCustomKey.value = "";
+  } else {
+    pttPreset.value = "custom";
+    pttCustomKey.value = joined;
+  }
+}
 
 watch(
-  () => props.state.ptt,
-  (ptt) => {
-    const joined = (ptt.triggerKeys ?? ["right_opt"]).join("+");
-    if (["right_opt", "fn", "right_cmd", "left_opt"].includes(joined)) {
-      pttPreset.value = joined;
-      pttCustomKey.value = "";
-    } else {
-      pttPreset.value = "custom";
-      pttCustomKey.value = joined;
-    }
-  },
+  () => props.state.ptt.triggerKeys,
+  () => syncPttTriggerFields(props.state.ptt),
   { immediate: true, deep: true }
 );
 
@@ -256,19 +265,41 @@ const hwForm = reactive<HardwareSettings>({
   naturalScroll: false,
 });
 
+const lastSyncedHw = reactive<HardwareSettings>({ ...hwForm });
+let hwInitialized = false;
+
+// 按字段比较服务端快照，仅同步未脏改或服务端真实变更的硬件参数，避免无关 SSE 覆盖编辑中表单
+function syncHardwareFormFromState(s: HardwareSettings) {
+  // Step 1: 规范服务端手感字段默认值
+  const normalized: HardwareSettings = {
+    standbySec: s.standbySec,
+    sleepSec: s.sleepSec,
+    micNoiseReduction: s.micNoiseReduction,
+    ledMode: s.ledMode,
+    ledBrightness: s.ledBrightness,
+    longPressMs: s.longPressMs && s.longPressMs > 0 ? s.longPressMs : 450,
+    doublePressMs: s.doublePressMs && s.doublePressMs > 0 ? s.doublePressMs : 260,
+    scrollStep: s.scrollStep && s.scrollStep > 0 ? s.scrollStep : 3,
+    naturalScroll: Boolean(s.naturalScroll),
+  };
+
+  // Step 2: 首次直接初始化，后续仅更新未本地修改或服务端值已变化的字段
+  const keys = Object.keys(normalized) as (keyof HardwareSettings)[];
+  for (const key of keys) {
+    const nextVal = normalized[key];
+    const prevServer = lastSyncedHw[key];
+    const localVal = hwForm[key];
+    if (!hwInitialized || nextVal !== prevServer || localVal === prevServer) {
+      (hwForm as Record<string, unknown>)[key] = nextVal;
+      (lastSyncedHw as Record<string, unknown>)[key] = nextVal;
+    }
+  }
+  hwInitialized = true;
+}
+
 watch(
   () => props.state.device.settings,
-  (s) => {
-    hwForm.standbySec = s.standbySec;
-    hwForm.sleepSec = s.sleepSec;
-    hwForm.micNoiseReduction = s.micNoiseReduction;
-    hwForm.ledMode = s.ledMode;
-    hwForm.ledBrightness = s.ledBrightness;
-    hwForm.longPressMs = s.longPressMs && s.longPressMs > 0 ? s.longPressMs : 450;
-    hwForm.doublePressMs = s.doublePressMs && s.doublePressMs > 0 ? s.doublePressMs : 260;
-    hwForm.scrollStep = s.scrollStep && s.scrollStep > 0 ? s.scrollStep : 3;
-    hwForm.naturalScroll = Boolean(s.naturalScroll);
-  },
+  (s) => syncHardwareFormFromState(s),
   { immediate: true, deep: true }
 );
 
@@ -478,14 +509,9 @@ async function copyWebhook() {
 /* ---- Data Export / Import ---- */
 const configJsonText = ref("");
 
-// 触发配置导出并展示短暂已导出反馈
+// 触发配置导出请求（成功后由父级回调展示“已导出”状态）
 function onExportClick() {
   emit("exportConfig");
-  exportCopied.value = true;
-  if (exportTimer) clearTimeout(exportTimer);
-  exportTimer = setTimeout(() => {
-    exportCopied.value = false;
-  }, 1800);
 }
 
 // 校验文本框非空后提交 JSON 配置导入
@@ -495,9 +521,14 @@ function onImportClick() {
 }
 
 defineExpose({
-  // 回填后端导出的 JSON 字符串到配置文本框
+  // 回填后端导出的 JSON 字符串并在成功后展示短暂已导出反馈
   setExportedJson(raw: string) {
     configJsonText.value = raw;
+    exportCopied.value = true;
+    if (exportTimer) clearTimeout(exportTimer);
+    exportTimer = setTimeout(() => {
+      exportCopied.value = false;
+    }, 1800);
   },
 });
 
@@ -699,6 +730,9 @@ onUnmounted(() => {
               <div class="flex items-center gap-1.5">
                 <input
                   v-model="pttCustomKey"
+                  data-testid="settings-ptt-custom-input"
+                  placeholder="例如: right_opt"
+                  aria-label="自定义语音热键"
                   class="ui-input w-[144px] font-mono text-[12.5px]"
                   @keydown.enter.prevent="saveCustomPttKey"
                 />

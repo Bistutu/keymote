@@ -204,14 +204,26 @@ function onTriggerKeydown(ev: KeyboardEvent) {
   }
   if (ev.key === "Home" && open.value) {
     ev.preventDefault();
-    activeIndex.value = 0;
-    scrollActiveIntoView();
+    const firstEnabled = props.options.findIndex((opt) => !opt.disabled);
+    if (firstEnabled >= 0) {
+      activeIndex.value = firstEnabled;
+      scrollActiveIntoView();
+    }
     return;
   }
   if (ev.key === "End" && open.value) {
     ev.preventDefault();
-    activeIndex.value = Math.max(0, props.options.length - 1);
-    scrollActiveIntoView();
+    let lastEnabled = -1;
+    for (let i = props.options.length - 1; i >= 0; i--) {
+      if (!props.options[i]?.disabled) {
+        lastEnabled = i;
+        break;
+      }
+    }
+    if (lastEnabled >= 0) {
+      activeIndex.value = lastEnabled;
+      scrollActiveIntoView();
+    }
     return;
   }
 
