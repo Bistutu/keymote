@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
   describeKnobRotaryMode,
   describeLayerSwitchHint,
-  formatHumanActivity,
   formatLayerShortName,
   formatVirtualPreview,
+  getPresetShortName,
   resolveLayerPreviews,
 } from "../lib/studioHelpers";
 import {
@@ -17,12 +17,14 @@ import {
   type GestureKind,
   type KeyMode,
   type KeyPreview,
+  type KeymapPresetInfo,
   type LayerConfig,
   type PTTConfig,
   type StudioState,
   type TargetSummary,
 } from "../types/studio";
 import Au05Hardware, { type SelectedSlot } from "./Au05Hardware.vue";
+import ScenePickerModal from "./ScenePickerModal.vue";
 import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
 
@@ -34,7 +36,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectLayer: [layerIndex: number];
   applyPreset: [presetId: string];
-  openSavePreset: [];
+  openSavePreset: [editing: KeymapPresetInfo | null];
+  openImportPreset: [];
+  exportPreset: [presetId: string, title: string];
+  deletePreset: [presetId: string];
   resetLayer: [layerIndex: number];
   updateLayer: [layer: LayerConfig];
   updatePtt: [ptt: PTTConfig];
@@ -51,6 +56,12 @@ const rippleSeq = ref<Record<number, number>>({ 0: 0, 1: 0, 2: 0 });
 const previewHint = ref<string | null>(null);
 const savedWhisper = ref(false);
 const pttHoldDown = ref(false);
+
+const scenePickerOpen = ref(false);
+const moreMenuOpen = ref(false);
+const moreBtnRef = ref<HTMLButtonElement | null>(null);
+const moreMenuRef = ref<HTMLDivElement | null>(null);
+const moreMenuStyle = ref<Record<string, string>>({});
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,7 +86,105 @@ function flashSaved() {
   }, 1800);
 }
 
+// 计算顶栏右侧「···」更多操作菜单贴合按钮下方的固定坐标
+function updateMoreMenuPosition() {
+  // Step 1: 读取触发按钮位置并限定菜单右对齐与视口边距
+  const btn = moreBtnRef.value;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const width = 164;
+  const left = Math.max(8, Math.min(Math.round(rect.right - width), window.innerWidth - width - 8));
+
+  // Step 2: 写入固定定位样式使菜单贴合按钮正下方展开
+  moreMenuStyle.value = {
+    position: "fixed",
+    left: `${left}px`,
+    top: `${Math.round(rect.bottom + 6)}px`,
+    width: `${width}px`,
+    transformOrigin: "top right",
+  };
+}
+
+// 关闭顶栏更多操作浮层并按需归还焦点
+function closeMoreMenu(restoreFocus = false) {
+  if (!moreMenuOpen.value) return;
+  moreMenuOpen.value = false;
+  if (restoreFocus) {
+    moreBtnRef.value?.focus();
+  }
+}
+
+// 切换顶栏「···」更多操作菜单展开态
+async function toggleMoreMenu() {
+  // Step 1: 已展开时直接收起，否则先定位并打开菜单
+  if (moreMenuOpen.value) {
+    closeMoreMenu(false);
+    return;
+  }
+  updateMoreMenuPosition();
+  moreMenuOpen.value = true;
+
+  // Step 2: 等待下一帧挂载完成再二次校准坐标
+  await nextTick();
+  updateMoreMenuPosition();
+}
+
+// 从更多菜单触发保存当前方案
+function onMoreSavePreset() {
+  closeMoreMenu(false);
+  emit("openSavePreset", null);
+}
+
+// 从更多菜单触发导入方案 JSON
+function onMoreImportPreset() {
+  closeMoreMenu(false);
+  emit("openImportPreset");
+}
+
+// 从更多菜单导出当前实时键位方案
+function onMoreExportCurrent() {
+  closeMoreMenu(false);
+  emit("exportPreset", "current", activePresetShortName.value);
+}
+
+// 从更多菜单恢复当前层默认键位
+function onMoreResetLayer() {
+  closeMoreMenu(false);
+  emit("resetLayer", props.state.activeLayer);
+}
+
+// 捕获 Escape 键收起顶栏更多菜单
+function onDocumentKeydown(ev: KeyboardEvent) {
+  if (!moreMenuOpen.value || ev.key !== "Escape") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  closeMoreMenu(true);
+}
+
+// 点击更多菜单及触发按钮外部时收起浮层
+function onDocumentPointerDown(ev: PointerEvent) {
+  if (!moreMenuOpen.value) return;
+  const target = ev.target as Node | null;
+  if (!target) return;
+  if (moreBtnRef.value?.contains(target) || moreMenuRef.value?.contains(target)) return;
+  closeMoreMenu(false);
+}
+
+// 窗口尺寸变化时关闭更多操作浮层
+function onWindowResize() {
+  closeMoreMenu(false);
+}
+
+onMounted(() => {
+  document.addEventListener("keydown", onDocumentKeydown, true);
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  window.addEventListener("resize", onWindowResize);
+});
+
 onUnmounted(() => {
+  document.removeEventListener("keydown", onDocumentKeydown, true);
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+  window.removeEventListener("resize", onWindowResize);
   if (previewTimer) clearTimeout(previewTimer);
   if (flashTimer) clearTimeout(flashTimer);
   if (pressTimer) clearTimeout(pressTimer);
@@ -89,38 +198,23 @@ const currentLayer = computed<LayerConfig>(
   () => props.state.layers[props.state.activeLayer] ?? props.state.layers[0]
 );
 
+const allPresets = computed<KeymapPresetInfo[]>(() =>
+  props.state.keymapPresets && props.state.keymapPresets.length > 0
+    ? props.state.keymapPresets
+    : BUILTIN_KEYMAP_PRESETS
+);
+
 const activePresetId = computed(() => props.state.keymapPreset || "classic_three_layer");
 
-const presetSelectOptions = computed<MacSelectOption[]>(() => {
-  const catalog =
-    props.state.keymapPresets && props.state.keymapPresets.length > 0
-      ? props.state.keymapPresets
-      : BUILTIN_KEYMAP_PRESETS;
-  const opts: MacSelectOption[] = [];
-  for (const p of catalog) {
-    if (p.builtin !== false) {
-      opts.push({ value: p.id, label: p.name, group: "内置方案" });
-    }
-  }
-  for (const p of catalog) {
-    if (p.builtin === false) {
-      opts.push({ value: p.id, label: p.name, group: "我的方案" });
-    }
-  }
-  if (activePresetId.value === "custom") {
-    opts.push({ value: "custom", label: "自定义（未保存）", disabled: true });
-  }
-  return opts;
+const isCustomUnsaved = computed(() => activePresetId.value === "custom");
+
+const activePresetShortName = computed(() => {
+  if (isCustomUnsaved.value) return "自定义方案";
+  const matched = allPresets.value.find((p) => p.id === activePresetId.value);
+  return matched ? getPresetShortName(matched) : "场景方案";
 });
 
 const currentRotaryMode = computed(() => describeKnobRotaryMode(currentLayer.value));
-
-// 响应顶部预设选择器切换并通知外层应用对应内置方案
-function onPresetSelectChange(val: string | number) {
-  const id = String(val);
-  if (!id || id === "custom" || id === activePresetId.value) return;
-  emit("applyPreset", id);
-}
 
 const previews = computed<KeyPreview[]>(() => {
   if (props.state.keyPreviews && props.state.keyPreviews.length === 3) {
@@ -143,7 +237,7 @@ const slotTabs: { id: SelectedSlot; label: string }[] = [
 
 const layerSwitchHint = computed(() => describeLayerSwitchHint(currentLayer.value));
 
-// 点击顶部切模式提示胶囊时直接跳转到对应物理控件的配置面板
+// 点击左底部切模式提示时直接跳转到对应物理控件的配置面板
 function focusLayerSwitchSlot() {
   if (layerSwitchHint.value.slot) {
     selectedSlot.value = layerSwitchHint.value.slot;
@@ -182,15 +276,6 @@ const normalizedSelectedKeyDouble = computed<string>(() => {
 
 const hasSelectedKeyDouble = computed(() => normalizedSelectedKeyDouble.value !== "none");
 
-const latestRealEvent = computed(() => {
-  const entry = props.state.activities.find((a) => a.source !== "hook") ?? props.state.activities[0];
-  if (!entry) return null;
-  return {
-    entry,
-    human: formatHumanActivity(entry),
-  };
-});
-
 const knobDoublePressOptions = computed<MacSelectOption[]>(() => [
   { value: "none", label: "不启用" },
   ...actionSelectOptions.value,
@@ -204,12 +289,15 @@ function keyDoubleShortLabel(idx: 0 | 1 | 2): string {
   return ACTION_BY_ID[slot.double]?.shortLabel ?? slot.double;
 }
 
-// 格式化左侧键帽标注卡上简洁的双击手势提示（如“双击取消”“双击拒绝”“双击上一模式”）
+// 格式化左侧键帽标注卡上简洁的双击手势提示（如“双击追加”“双击取消”“双击拒绝”“双击上一模式”）
 function keyDoubleChipLabel(idx: 0 | 1 | 2): string {
-  // Step 1: 针对智能取消与上一模式输出最直观的短语，其余动作拼接标准短标
+  // Step 1: 过滤 PTT 模式或未启用双击的按键槽位
   const slot = currentLayer.value.keys[idx];
   if (!slot || slot.mode === "push_to_talk") return "";
   if (!slot.double || slot.double === "none") return "";
+
+  // Step 2: 按动作类型输出最简洁的自然中文短语
+  if (slot.double === "append_send") return "双击追加";
   if (slot.double === "smart_cancel") {
     return props.activeTarget?.status === "waiting_approval" ? "双击拒绝" : "双击取消";
   }
@@ -276,7 +364,7 @@ function cloneLayer(): LayerConfig {
   return JSON.parse(JSON.stringify(currentLayer.value)) as LayerConfig;
 }
 
-// 切换当前选中物理按键的“短按/长按”或“按住说话”模式
+// 切换当前选中物理按键的“按键动作”或“按住说话”模式
 function setKeyMode(mode: KeyMode) {
   // Step 1: 拷贝当前层并更新指定键位模式与按住说话默认标签
   const idx = selectedKeyIndex.value;
@@ -367,7 +455,7 @@ function onPreviewKeyDown(idx: 0 | 1 | 2) {
   virtualPressedKey.value = idx;
   triggerRipple(idx);
 
-  // Step 2: 若为按住说话模式，则提示按住豆包语音预览文案
+  // Step 2: 若为按住说话模式则展示豆包语音预览文案
   const slot = currentLayer.value.keys[idx];
   if (slot.mode === "push_to_talk") {
     flashPreview(
@@ -388,7 +476,7 @@ function onPreviewKeyUp(idx: 0 | 1 | 2) {
     virtualPressedKey.value = null;
   }
 
-  // Step 2: 若处于 PTT 按住预览则切换为松开上屏提示
+  // Step 2: 若处于 PTT 按住预览则切换为松开结束语音提示
   const slot = currentLayer.value.keys[idx];
   if (slot.mode === "push_to_talk" && previewHint.value?.includes("按住")) {
     flashPreview(
@@ -418,22 +506,7 @@ function onPreviewKeyClick(idx: 0 | 1 | 2) {
   );
 }
 
-// 处理标注卡片上“长按”按钮的纯界面预览
-function previewKeyLong(idx: 0 | 1 | 2) {
-  // Step 1: 选中键位、触发波纹并显示长按动作预览文案
-  selectedSlot.value = `key${idx}` as SelectedSlot;
-  triggerRipple(idx);
-  const slot = currentLayer.value.keys[idx];
-  flashPreview(
-    formatVirtualPreview({
-      kind: "key_long",
-      label: ACTION_BY_ID[slot.long]?.shortLabel || slot.long,
-      targetName: props.activeTarget?.name,
-    })
-  );
-}
-
-// 处理标注卡片上“按两次”按钮的纯界面预览
+// 处理标注卡片上“按两次”提示的纯界面预览
 function previewKeyDouble(idx: 0 | 1 | 2) {
   // Step 1: 选中键位、触发涟漪并展示按两次动作预览文案
   selectedSlot.value = `key${idx}` as SelectedSlot;
@@ -472,7 +545,7 @@ function previewKnobDouble() {
     virtualKnobPressed.value = false;
   }, 180);
 
-  // Step 2: 显示当前配置的双击动作或零延迟关闭说明
+  // Step 2: 显示当前配置的双击动作或关闭说明
   flashPreview(
     formatVirtualPreview({
       kind: "knob_double",
@@ -520,25 +593,6 @@ function onRealTestPTTUp() {
   pttHoldDown.value = false;
   emit("simulateKeyHold", selectedKeyIndex.value as ControlIndex, false);
 }
-
-const activeSlotLegend = computed(() => {
-  if (selectedSlot.value === "knob") {
-    const parts = [
-      `顺时针 ${ACTION_BY_ID[currentLayer.value.knob.cw]?.shortLabel ?? currentLayer.value.knob.cw}`,
-      `逆时针 ${ACTION_BY_ID[currentLayer.value.knob.ccw]?.shortLabel ?? currentLayer.value.knob.ccw}`,
-    ];
-    if (knobDoublePressShortLabel.value) {
-      parts.push(`按两次 ${knobDoublePressShortLabel.value}`);
-    }
-    return parts.join(" · ");
-  }
-  const idx = (selectedKeyIndex.value ?? 0) as 0 | 1 | 2;
-  const dbl = keyDoubleShortLabel(idx);
-  const sub = previews.value[idx]?.sublabel || "";
-  if (dbl && sub) return `按两次 ${dbl} · ${sub}`;
-  if (dbl) return `按两次 ${dbl}`;
-  return sub;
-});
 </script>
 
 <template>
@@ -547,47 +601,74 @@ const activeSlotLegend = computed(() => {
       class="meso-studio-container flex min-h-0 flex-1 flex-col overflow-hidden"
       style="max-height: clamp(460px, 96cqh, 610px);"
     >
-      <!-- Top Layer Switcher Sub-bar (Dynamic 2/3-Mode Segmented Control + Preset Selector) -->
+      <!-- Top Control Bar (Single Calm Row: Scene Trigger | Layer Segmented + Overflow Menu) -->
       <div class="flex shrink-0 items-center justify-between gap-2 px-5 pt-2 pb-2.5">
-        <div
-          class="seg-track h-[30px] shrink-0"
-          :class="state.layers.length <= 2 ? 'w-[148px] min-[840px]:w-[178px]' : 'w-[192px] min-[840px]:w-[238px]'"
-          :style="{
-            '--seg-count': Math.max(1, state.layers.length),
-            '--seg-index': Math.min(state.activeLayer, Math.max(0, state.layers.length - 1)),
-          }"
-          role="tablist"
-          aria-label="按键功能层"
-          data-testid="layer-switcher"
-        >
-          <span class="seg-thumb" aria-hidden="true" />
+        <div class="flex min-w-0 items-center gap-2.5">
+          <!-- Scene Picker Trigger Pill -->
           <button
-            v-for="(layer, idx) in state.layers"
-            :key="layer.id ?? layer.index"
             type="button"
-            role="tab"
-            :aria-selected="state.activeLayer === idx"
-            :data-testid="`layer-tab-${idx}`"
-            class="seg-btn"
-            :class="state.activeLayer === idx ? 'is-active' : ''"
-            @click="emit('selectLayer', idx)"
+            data-testid="studio-scene-trigger"
+            aria-haspopup="dialog"
+            :aria-expanded="scenePickerOpen"
+            class="studio-scene-trigger ui-pressable inline-flex h-[30px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium cursor-pointer"
+            @click="closeMoreMenu(false); scenePickerOpen = true"
           >
-            {{ formatLayerShortName(layer, idx) }}
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" class="shrink-0 text-[var(--p-text-2)]" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+              <rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+              <rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+              <rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+            <span class="truncate text-[var(--p-text)]">{{ activePresetShortName }}</span>
+            <span
+              v-if="isCustomUnsaved"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style="background: var(--p-accent);"
+              aria-label="未保存修改"
+            />
+            <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 text-[var(--p-text-3)]" aria-hidden="true">
+              <path
+                d="M3.8 5.4L7 8.6l3.2-3.2"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
           </button>
+
+          <span class="h-3.5 w-px shrink-0 bg-[var(--p-line)]" aria-hidden="true" />
+
+          <!-- Layer / Mode Segmented Control -->
+          <div
+            class="seg-track h-[30px] shrink-0"
+            :class="state.layers.length <= 2 ? 'w-[148px] min-[840px]:w-[178px]' : 'w-[188px] min-[840px]:w-[228px]'"
+            :style="{
+              '--seg-count': Math.max(1, state.layers.length),
+              '--seg-index': Math.min(state.activeLayer, Math.max(0, state.layers.length - 1)),
+            }"
+            role="tablist"
+            aria-label="按键功能层"
+            data-testid="layer-switcher"
+          >
+            <span class="seg-thumb" aria-hidden="true" />
+            <button
+              v-for="(layer, idx) in state.layers"
+              :key="layer.id ?? layer.index"
+              type="button"
+              role="tab"
+              :aria-selected="state.activeLayer === idx"
+              :data-testid="`layer-tab-${idx}`"
+              class="seg-btn"
+              :class="state.activeLayer === idx ? 'is-active' : ''"
+              @click="emit('selectLayer', idx)"
+            >
+              {{ formatLayerShortName(layer, idx) }}
+            </button>
+          </div>
         </div>
 
-        <div class="flex min-w-0 items-center gap-1">
-          <div class="max-w-[132px] min-[840px]:max-w-[152px]">
-            <MacSelect
-              test-id="studio-preset-select"
-              size="xs"
-              full-width
-              aria-label="键位预设方案"
-              :model-value="activePresetId"
-              :options="presetSelectOptions"
-              @update:model-value="onPresetSelectChange"
-            />
-          </div>
+        <div class="flex shrink-0 items-center gap-1.5">
           <span
             v-if="state.pttActive"
             data-testid="ptt-active-badge"
@@ -596,585 +677,635 @@ const activeSlotLegend = computed(() => {
             <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
             正在录音
           </span>
+
           <button
-            v-else
+            ref="moreBtnRef"
             type="button"
-            data-testid="layer-switch-hint"
-            class="ui-pressable status-pill status-pill-todo"
-            :class="layerSwitchHint.slot ? 'cursor-pointer hover:opacity-85' : 'cursor-default'"
-            @click="focusLayerSwitchSlot"
+            data-testid="studio-more-btn"
+            aria-label="更多键位操作"
+            aria-haspopup="menu"
+            :aria-expanded="moreMenuOpen"
+            class="meso-icon-btn"
+            @click.stop="toggleMoreMenu"
           >
-            {{ layerSwitchHint.label }}
-          </button>
-          <button
-            type="button"
-            data-testid="studio-save-preset-btn"
-            class="ui-btn-ghost"
-            @click="emit('openSavePreset')"
-          >
-            保存方案
-          </button>
-          <button
-            type="button"
-            data-testid="reset-layer-btn"
-            class="ui-btn-ghost"
-            @click="emit('resetLayer', state.activeLayer)"
-          >
-            恢复默认
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="3.5" cy="8" r="1.25" fill="currentColor" />
+              <circle cx="8" cy="8" r="1.25" fill="currentColor" />
+              <circle cx="12.5" cy="8" r="1.25" fill="currentColor" />
+            </svg>
           </button>
         </div>
       </div>
 
-    <!-- Main 2-Column Studio Body -->
-    <div
-      class="flex min-h-0 flex-1 gap-4 overflow-hidden px-5 pb-4"
-      style="--au05-scale: clamp(0.90px, 0.175cqh, 1.18px);"
-    >
-      <!-- Left Hardware Plinth (100% Pure Virtual Preview, Scales Proportionally) -->
+      <!-- Main 2-Column Studio Body -->
       <div
-        class="flex shrink-0 flex-col items-center justify-between rounded-[14px] px-3 py-3.5"
-        style="width: clamp(216px, 37.5cqw, 312px); background: var(--p-card);"
+        class="flex min-h-0 flex-1 gap-4 overflow-hidden px-5 pb-4"
+        style="--au05-scale: clamp(0.90px, 0.175cqh, 1.18px);"
       >
-        <div class="flex w-full items-center justify-between text-[12px] text-[var(--p-text-2)]">
-          <span class="font-medium text-[var(--p-text)]">AU05 预览</span>
-          <span class="truncate tabular-nums">{{ activeTarget?.name ?? "未选目标" }}</span>
-        </div>
+        <!-- Left Hardware Plinth (100% Pure Virtual Preview, Scales Proportionally) -->
+        <div
+          class="flex shrink-0 flex-col items-center justify-between rounded-[14px] px-3 py-3.5"
+          style="width: clamp(228px, 38cqw, 312px); background: var(--p-card);"
+        >
+          <div class="flex w-full items-center justify-between gap-2 text-[12px] text-[var(--p-text-2)]">
+            <span class="shrink-0 font-medium text-[var(--p-text)]">AU05 预览</span>
+            <span class="truncate tabular-nums">{{ activeTarget?.name ?? "未选目标" }}</span>
+          </div>
 
-        <div class="my-1 flex items-center" style="gap: clamp(10px, 1.8cqw, 16px);">
-          <Au05Hardware
-            mode="studio"
-            :layer="currentLayer"
-            :previews="previews"
-            :active-status="activeTarget?.status ?? 'idle'"
-            :ptt-active="state.pttActive"
-            :selected-slot="selectedSlot"
-            :pressed-controls="state.device.pressedControls"
-            :knob-angle="knobAngle"
-            :knob-flash="knobFlash"
-            :virtual-pressed-key="virtualPressedKey"
-            :virtual-knob-pressed="virtualKnobPressed"
-            :ripple-seq="rippleSeq"
-            @select-slot="selectedSlot = $event"
-            @preview-key-down="onPreviewKeyDown"
-            @preview-key-up="onPreviewKeyUp"
-            @preview-key-click="onPreviewKeyClick"
-            @preview-knob-press="onPreviewKnobPress"
-            @preview-knob-rotate="onPreviewKnobRotate"
-          />
+          <div class="my-1 flex items-center" style="gap: clamp(10px, 1.8cqw, 16px);">
+            <Au05Hardware
+              mode="studio"
+              :layer="currentLayer"
+              :previews="previews"
+              :active-status="activeTarget?.status ?? 'idle'"
+              :ptt-active="state.pttActive"
+              :selected-slot="selectedSlot"
+              :pressed-controls="state.device.pressedControls"
+              :knob-angle="knobAngle"
+              :knob-flash="knobFlash"
+              :virtual-pressed-key="virtualPressedKey"
+              :virtual-knob-pressed="virtualKnobPressed"
+              :ripple-seq="rippleSeq"
+              @select-slot="selectedSlot = $event"
+              @preview-key-down="onPreviewKeyDown"
+              @preview-key-up="onPreviewKeyUp"
+              @preview-key-click="onPreviewKeyClick"
+              @preview-knob-press="onPreviewKnobPress"
+              @preview-knob-rotate="onPreviewKnobRotate"
+            />
 
-          <!-- Clean Inline Slot Legend Strip proportionally aligned to Knob + K1/K2/K3 -->
-          <div
-            class="flex flex-col justify-between"
-            style="
-              height: calc(280 * var(--au05-scale));
-              width: clamp(98px, 16.5cqw, 134px);
-              padding-top: calc(48 * var(--au05-scale));
-              padding-bottom: calc(10 * var(--au05-scale));
-            "
-          >
-            <!-- Knob Callout -->
+            <!-- Simplified 4-Row Slot Callout Strip proportionally aligned to Knob + K1/K2/K3 -->
             <div
-              class="ui-pressable flex flex-col gap-1 rounded-[8px] px-2 py-1.5 text-left cursor-pointer"
-              :style="{
-                background: selectedSlot === 'knob' ? 'var(--p-elevated)' : 'transparent',
-                boxShadow: selectedSlot === 'knob' ? 'var(--p-ring-strong)' : 'none',
-              }"
-              @click="onPreviewKnobPress"
+              class="flex flex-col justify-between"
+              style="
+                height: calc(280 * var(--au05-scale));
+                width: clamp(104px, 17cqw, 134px);
+                padding-top: calc(48 * var(--au05-scale));
+                padding-bottom: calc(10 * var(--au05-scale));
+              "
             >
-              <div class="flex items-center justify-between">
-                <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">旋钮</span>
-                <div class="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    data-testid="deck-knob-ccw"
-                    aria-label="预览逆时针旋转"
-                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
-                    @click.stop="onPreviewKnobRotate('ccw')"
-                  >
-                    ↺
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="deck-knob-cw"
-                    aria-label="预览顺时针旋转"
-                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
-                    @click.stop="onPreviewKnobRotate('cw')"
-                  >
-                    ↻
-                  </button>
-                </div>
-              </div>
-              <span
-                data-testid="deck-knob-mode-label"
-                class="truncate whitespace-nowrap text-[12.5px] font-medium text-[var(--p-text)]"
-              >
-                旋转 · {{ currentRotaryMode }}
-              </span>
-              <button
-                v-if="hasKnobDoublePress"
-                type="button"
-                data-testid="deck-knob-double"
-                class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
-                @click.stop="previewKnobDouble"
-              >
-                按两次 · {{ knobDoublePressShortLabel }}
-              </button>
-            </div>
-
-            <!-- K1..K3 Callout Chips -->
-            <div class="flex flex-col gap-1.5">
+              <!-- Knob Callout -->
               <div
-                v-for="idx in ([0, 1, 2] as const)"
-                :key="idx"
-                class="ui-pressable flex flex-col justify-center rounded-[8px] px-2 py-1 text-left cursor-pointer"
+                class="ui-pressable flex flex-col gap-0.5 rounded-[8px] px-2 py-1.5 text-left cursor-pointer"
                 :style="{
-                  minHeight: 'calc(46 * var(--au05-scale))',
-                  background: selectedSlot === `key${idx}` ? 'var(--p-elevated)' : 'transparent',
-                  boxShadow: selectedSlot === `key${idx}` ? 'var(--p-ring-strong)' : 'none',
+                  background: selectedSlot === 'knob' ? 'var(--p-elevated)' : 'transparent',
+                  boxShadow: selectedSlot === 'knob' ? 'var(--p-ring-strong)' : 'none',
                 }"
-                @click="onPreviewKeyClick(idx)"
+                @click="onPreviewKnobPress"
               >
-                <div class="flex items-center justify-between gap-1">
-                  <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">
-                    K{{ idx + 1 }}
-                  </span>
-                  <span
-                    v-if="currentLayer.keys[idx].mode === 'push_to_talk'"
-                    :data-testid="`deck-key-${idx + 1}-ptt-badge`"
-                    class="rounded-[4px] px-1 py-0.5 text-[10.5px] font-medium"
-                    style="background: var(--p-accent-soft); color: var(--p-accent);"
-                  >
-                    PTT
-                  </span>
-                  <button
-                    v-else
-                    type="button"
-                    :data-testid="`deck-key-${idx + 1}-long`"
-                    class="ui-pressable rounded-[4px] px-1 text-[11px] font-medium text-[var(--p-text-2)] hover:bg-[var(--p-field)] hover:text-[var(--p-text)]"
-                    @click.stop="previewKeyLong(idx)"
-                  >
-                    长按
-                  </button>
+                <div class="flex items-center justify-between">
+                  <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">旋钮</span>
+                  <div class="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      data-testid="deck-knob-ccw"
+                      aria-label="预览逆时针旋转"
+                      class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
+                      @click.stop="onPreviewKnobRotate('ccw')"
+                    >
+                      ↺
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="deck-knob-cw"
+                      aria-label="预览顺时针旋转"
+                      class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
+                      @click.stop="onPreviewKnobRotate('cw')"
+                    >
+                      ↻
+                    </button>
+                  </div>
                 </div>
                 <span
-                  :data-testid="`deck-key-${idx + 1}-label`"
-                  class="truncate text-[12.5px] font-medium text-[var(--p-text)]"
+                  data-testid="deck-knob-mode-label"
+                  class="truncate whitespace-nowrap text-[12.5px] font-medium text-[var(--p-text)]"
                 >
-                  {{ previews[idx]?.label }}
+                  旋转 · {{ currentRotaryMode }}
                 </span>
                 <button
-                  v-if="keyDoubleChipLabel(idx)"
+                  v-if="hasKnobDoublePress"
                   type="button"
-                  :data-testid="`deck-key-${idx + 1}-double`"
+                  data-testid="deck-knob-double"
                   class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
-                  @click.stop="previewKeyDouble(idx)"
+                  @click.stop="previewKnobDouble"
                 >
-                  {{ keyDoubleChipLabel(idx) }}
+                  双击 {{ knobDoublePressShortLabel }}
                 </button>
+              </div>
+
+              <!-- K1..K3 Callout Chips -->
+              <div class="flex flex-col gap-1.5">
+                <div
+                  v-for="idx in ([0, 1, 2] as const)"
+                  :key="idx"
+                  class="ui-pressable flex flex-col justify-center rounded-[8px] px-2 py-1 text-left cursor-pointer"
+                  :style="{
+                    minHeight: 'calc(46 * var(--au05-scale))',
+                    background: selectedSlot === `key${idx}` ? 'var(--p-elevated)' : 'transparent',
+                    boxShadow: selectedSlot === `key${idx}` ? 'var(--p-ring-strong)' : 'none',
+                  }"
+                  @click="onPreviewKeyClick(idx)"
+                >
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">
+                      K{{ idx + 1 }}
+                    </span>
+                    <span
+                      v-if="currentLayer.keys[idx].mode === 'push_to_talk'"
+                      :data-testid="`deck-key-${idx + 1}-ptt-badge`"
+                      class="rounded-[4px] px-1 py-0.5 text-[10.5px] font-medium"
+                      style="background: var(--p-accent-soft); color: var(--p-accent);"
+                    >
+                      PTT
+                    </span>
+                  </div>
+                  <span
+                    :data-testid="`deck-key-${idx + 1}-label`"
+                    class="truncate text-[12.5px] font-medium text-[var(--p-text)]"
+                  >
+                    {{ previews[idx]?.label }}
+                  </span>
+                  <button
+                    v-if="keyDoubleChipLabel(idx)"
+                    type="button"
+                    :data-testid="`deck-key-${idx + 1}-double`"
+                    class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
+                    @click.stop="previewKeyDouble(idx)"
+                  >
+                    {{ keyDoubleChipLabel(idx) }}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Reserved 28px Floating Virtual Preview Capsule + Live Trigger Feedback Bar -->
-        <div class="flex w-full flex-col items-center gap-1">
+          <!-- Single Calm 28px Footer Slot (Preview Pill Crossfade or Clickable Mode-Switch Hint) -->
           <div class="flex h-7 w-full items-center justify-center">
             <Transition name="preview-pill" mode="out-in">
               <div
                 v-if="previewHint"
                 key="active"
                 data-testid="deck-virtual-preview"
-                class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 style="background: var(--p-canvas); color: var(--p-text); box-shadow: var(--p-bento-shadow);"
               >
                 <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background: var(--p-accent);" />
                 <span class="truncate">{{ previewHint }}</span>
               </div>
-              <span v-else key="idle" class="text-[11.5px] text-[var(--p-text-3)]">
-                仅预览
+              <button
+                v-else
+                key="idle"
+                type="button"
+                data-testid="layer-switch-hint"
+                class="ui-pressable rounded-full px-2 py-0.5 text-[11.5px] text-[var(--p-text-3)] hover:text-[var(--p-text-2)]"
+                :class="layerSwitchHint.slot ? 'cursor-pointer' : 'cursor-default'"
+                @click="focusLayerSwitchSlot"
+              >
+                {{ layerSwitchHint.label }}
+              </button>
+            </Transition>
+          </div>
+        </div>
+
+        <!-- Right Meso Grouped Keymap Inspector -->
+        <div
+          class="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-0.5"
+          data-testid="keymap-editor"
+        >
+          <!-- Single Header Row: Slot Segmented Bar + Quiet Saved Whisper -->
+          <div class="flex items-center justify-between gap-2">
+            <div
+              class="seg-track h-[30px] w-full max-w-[252px]"
+              style="--seg-count: 4;"
+              :style="{ '--seg-index': selectedSlotIndex }"
+              role="tablist"
+              aria-label="选择要配置的物理按键"
+            >
+              <span class="seg-thumb" aria-hidden="true" />
+              <button
+                v-for="tab in slotTabs"
+                :key="tab.id"
+                type="button"
+                role="tab"
+                :aria-selected="selectedSlot === tab.id"
+                :data-testid="`inspector-slot-${tab.id}`"
+                class="seg-btn"
+                :class="selectedSlot === tab.id ? 'is-active' : ''"
+                @click="selectedSlot = tab.id"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+
+            <Transition name="icon-morph">
+              <span
+                v-if="savedWhisper"
+                data-testid="inspector-saved-whisper"
+                class="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium"
+                style="color: var(--p-green);"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M2.4 6.2L4.9 8.7L9.6 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                已保存
               </span>
             </Transition>
           </div>
 
-          <div
-            v-if="latestRealEvent"
-            data-testid="studio-last-event"
-            :title="latestRealEvent.human.rawDetail"
-            class="flex w-full items-center justify-center gap-1.5 truncate rounded-[7px] px-2 py-1 text-[11.5px] text-[var(--p-text-2)]"
-            style="background: var(--p-canvas); box-shadow: var(--p-ring);"
-          >
-            <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full"
-              :style="{ backgroundColor: latestRealEvent.entry.ok ? 'var(--p-green)' : 'var(--p-red)' }"
-            />
-            <span class="truncate">
-              最近 · {{ latestRealEvent.human.controlTag || "事件" }} → {{ latestRealEvent.human.target }} · {{ latestRealEvent.human.summary }}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right Meso Grouped Keymap Inspector -->
-      <div
-        class="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain pr-0.5"
-        data-testid="keymap-editor"
-      >
-        <!-- Slot Segmented Bar -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div
-            class="seg-track h-[30px] w-full max-w-[252px]"
-            style="--seg-count: 4;"
-            :style="{ '--seg-index': selectedSlotIndex }"
-            role="tablist"
-            aria-label="选择要配置的物理按键"
-          >
-            <span class="seg-thumb" aria-hidden="true" />
-            <button
-              v-for="tab in slotTabs"
-              :key="tab.id"
-              type="button"
-              role="tab"
-              :aria-selected="selectedSlot === tab.id"
-              :data-testid="`inspector-slot-${tab.id}`"
-              class="seg-btn"
-              :class="selectedSlot === tab.id ? 'is-active' : ''"
-              @click="selectedSlot = tab.id"
-            >
-              {{ tab.label }}
-            </button>
-          </div>
-
-          <Transition name="icon-morph" mode="out-in">
-            <span
-              v-if="savedWhisper"
-              key="saved"
-              data-testid="inspector-saved-whisper"
-              class="inline-flex items-center gap-1 text-[12.5px] font-medium"
-              style="color: var(--p-green);"
-            >
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                <path d="M2.4 6.2L4.9 8.7L9.6 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              已保存
-            </span>
-            <span v-else key="hint" class="text-[12px] text-[var(--p-text-3)] truncate">
-              {{ activeSlotLegend || "修改即时生效" }}
-            </span>
-          </Transition>
-        </div>
-
-        <!-- Grouped Settings Card 1: Slot Bindings -->
-        <Transition name="inspector-glide" mode="out-in">
-          <div v-if="selectedKeySlot && selectedKeyIndex !== null" :key="`key-${selectedKeyIndex}`" class="space-y-3.5">
-            <div class="meso-group">
-              <div class="meso-row-compact flex-wrap">
-                <div class="meso-row-title">触发方式</div>
-                <div
-                  class="seg-track h-[30px] w-[172px] shrink-0"
-                  style="--seg-count: 2;"
-                  :style="{ '--seg-index': isSelectedPTT ? 1 : 0 }"
-                >
-                  <span class="seg-thumb" aria-hidden="true" />
-                  <button
-                    type="button"
-                    data-testid="keymap-mode-tap-hold"
-                    class="seg-btn"
-                    :class="!isSelectedPTT ? 'is-active' : ''"
-                    @click="setKeyMode('tap_hold')"
+          <!-- Grouped Settings Card 1: Slot Bindings + Single-Row Test Bar -->
+          <Transition name="inspector-glide" mode="out-in">
+            <div v-if="selectedKeySlot && selectedKeyIndex !== null" :key="`key-${selectedKeyIndex}`" class="space-y-3">
+              <div class="meso-group">
+                <div class="meso-row-compact flex-wrap">
+                  <div class="meso-row-title">触发方式</div>
+                  <div
+                    class="seg-track h-[30px] w-[172px] shrink-0"
+                    style="--seg-count: 2;"
+                    :style="{ '--seg-index': isSelectedPTT ? 1 : 0 }"
                   >
-                    按键动作
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="keymap-mode-ptt"
-                    class="seg-btn"
-                    :class="isSelectedPTT ? 'is-active' : ''"
-                    @click="setKeyMode('push_to_talk')"
-                  >
-                    按住说话
-                  </button>
-                </div>
-              </div>
-
-              <!-- PTT Mode Rows -->
-              <template v-if="isSelectedPTT">
-                <div class="meso-row-compact" data-testid="ptt-config-card">
-                  <div class="meso-row-title">豆包语音热键</div>
-                  <MacSelect
-                    test-id="ptt-trigger-select"
-                    aria-label="豆包语音热键"
-                    :model-value="pttTriggerPreset"
-                    :options="pttTriggerOptions"
-                    @update:model-value="onPTTPresetChange"
-                  />
-                </div>
-
-                <div v-if="pttTriggerPreset === 'custom'" class="meso-row-compact">
-                  <div class="meso-row-title">自定义组合键</div>
-                  <div class="flex items-center gap-1.5">
-                    <input
-                      v-model="pttCustomKey"
-                      data-testid="ptt-custom-keys-input"
-                      placeholder="例如: right_opt"
-                      class="ui-input w-[144px] font-mono text-[12.5px]"
-                      @keydown.enter.prevent="saveCustomPTTKeys"
-                    />
+                    <span class="seg-thumb" aria-hidden="true" />
                     <button
                       type="button"
-                      data-testid="ptt-save-btn"
-                      class="ui-btn-secondary"
-                      @click="saveCustomPTTKeys"
+                      data-testid="keymap-mode-tap-hold"
+                      class="seg-btn"
+                      :class="!isSelectedPTT ? 'is-active' : ''"
+                      @click="setKeyMode('tap_hold')"
                     >
-                      保存
+                      按键动作
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="keymap-mode-ptt"
+                      class="seg-btn"
+                      :class="isSelectedPTT ? 'is-active' : ''"
+                      @click="setKeyMode('push_to_talk')"
+                    >
+                      按住说话
                     </button>
                   </div>
                 </div>
 
+                <!-- PTT Mode Rows -->
+                <template v-if="isSelectedPTT">
+                  <div class="meso-row-compact" data-testid="ptt-config-card">
+                    <div class="meso-row-title">豆包语音热键</div>
+                    <MacSelect
+                      test-id="ptt-trigger-select"
+                      aria-label="豆包语音热键"
+                      :model-value="pttTriggerPreset"
+                      :options="pttTriggerOptions"
+                      @update:model-value="onPTTPresetChange"
+                    />
+                  </div>
+
+                  <div v-if="pttTriggerPreset === 'custom'" class="meso-row-compact">
+                    <div class="meso-row-title">自定义组合键</div>
+                    <div class="flex items-center gap-1.5">
+                      <input
+                        v-model="pttCustomKey"
+                        data-testid="ptt-custom-keys-input"
+                        placeholder="例如: right_opt"
+                        class="ui-input w-[144px] font-mono text-[12.5px]"
+                        @keydown.enter.prevent="saveCustomPTTKeys"
+                      />
+                      <button
+                        type="button"
+                        data-testid="ptt-save-btn"
+                        class="ui-btn-secondary"
+                        @click="saveCustomPTTKeys"
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">说话前自动聚焦输入框</div>
+                    <MacSwitch
+                      test-id="ptt-auto-focus-toggle"
+                      aria-label="说话前自动聚焦输入框"
+                      :model-value="state.ptt.autoFocusInput"
+                      @update:model-value="emitPTTPatch({ autoFocusInput: $event })"
+                    />
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">松开自动回车发送</div>
+                    <MacSwitch
+                      test-id="ptt-auto-send-toggle"
+                      aria-label="松开自动回车发送"
+                      :model-value="state.ptt.autoSendOnRelease"
+                      @update:model-value="emitPTTPatch({ autoSendOnRelease: $event })"
+                    />
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">自动切到豆包输入法</div>
+                    <MacSwitch
+                      test-id="ptt-switch-ime-toggle"
+                      aria-label="自动切到豆包输入法"
+                      :model-value="state.ptt.switchInputSource"
+                      @update:model-value="emitPTTPatch({ switchInputSource: $event })"
+                    />
+                  </div>
+                </template>
+
+                <!-- Tap / Hold Mode Rows -->
+                <template v-else>
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">按一次</div>
+                    <MacSelect
+                      test-id="keymap-short-select"
+                      aria-label="按一次动作"
+                      :model-value="selectedKeySlot.short"
+                      :options="actionSelectOptions"
+                      @update:model-value="updateKeyField('short', String($event))"
+                    />
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">按两次</div>
+                    <MacSelect
+                      test-id="key-double-select"
+                      aria-label="按两次动作"
+                      :model-value="normalizedSelectedKeyDouble"
+                      :options="knobDoublePressOptions"
+                      @update:model-value="updateKeyField('double', String($event))"
+                    />
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">长按</div>
+                    <MacSelect
+                      test-id="keymap-long-select"
+                      aria-label="长按动作"
+                      :model-value="selectedKeySlot.long"
+                      :options="actionSelectOptions"
+                      @update:model-value="updateKeyField('long', String($event))"
+                    />
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">目标应用</div>
+                    <MacSelect
+                      test-id="keymap-target-override-select"
+                      aria-label="目标应用"
+                      :model-value="selectedKeySlot.targetOverride ?? ''"
+                      :options="targetOverrideOptions"
+                      @update:model-value="updateKeyField('targetOverride', String($event))"
+                    />
+                  </div>
+                </template>
+              </div>
+
+              <!-- Sleek Single-Row Real-Machine Test Bar -->
+              <div class="meso-group">
+                <div class="meso-row-compact min-h-[42px]">
+                  <span
+                    class="shrink-0 whitespace-nowrap text-[13px] font-medium text-[var(--p-text-2)]"
+                    :title="`目标 · ${activeTarget?.name ?? '当前目标'}`"
+                  >
+                    实机测试
+                  </span>
+
+                  <div v-if="isSelectedPTT" class="flex shrink-0 flex-nowrap items-center">
+                    <button
+                      type="button"
+                      data-testid="inspector-test-ptt-hold"
+                      class="ui-btn-compact whitespace-nowrap"
+                      :style="
+                        state.pttActive
+                          ? { background: 'var(--p-green-soft)', color: 'var(--p-green)' }
+                          : undefined
+                      "
+                      @pointerdown.prevent="onRealTestPTTDown"
+                      @pointerup.prevent="onRealTestPTTUp"
+                      @pointerleave="onRealTestPTTUp"
+                      @pointercancel="onRealTestPTTUp"
+                    >
+                      {{ state.pttActive ? "松开结束" : "按住测试" }}
+                    </button>
+                  </div>
+
+                  <div v-else class="flex shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap">
+                    <button
+                      type="button"
+                      data-testid="inspector-test-short"
+                      class="ui-btn-compact !px-2 !text-[12px]"
+                      @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'short_press')"
+                    >
+                      短按
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-test-double"
+                      :disabled="!hasSelectedKeyDouble"
+                      class="ui-btn-compact !px-2 !text-[12px] disabled:opacity-45 disabled:cursor-default"
+                      @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'double_press')"
+                    >
+                      双击
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-test-long"
+                      class="ui-btn-compact !px-2 !text-[12px]"
+                      @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'long_press')"
+                    >
+                      长按
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Knob Bindings -->
+            <div v-else key="knob-panel" class="space-y-3">
+              <div class="meso-group">
                 <div class="meso-row-compact">
-                  <div class="meso-row-title">说话前自动聚焦输入框</div>
-                  <MacSwitch
-                    test-id="ptt-auto-focus-toggle"
-                    aria-label="说话前自动聚焦输入框"
-                    :model-value="state.ptt.autoFocusInput"
-                    @update:model-value="emitPTTPatch({ autoFocusInput: $event })"
+                  <div class="meso-row-title">顺时针旋转</div>
+                  <MacSelect
+                    test-id="knob-cw-select"
+                    aria-label="顺时针旋转动作"
+                    :model-value="currentLayer.knob.cw"
+                    :options="actionSelectOptions"
+                    @update:model-value="updateKnobField('cw', String($event))"
                   />
                 </div>
 
                 <div class="meso-row-compact">
-                  <div class="meso-row-title">松开自动回车发送</div>
-                  <MacSwitch
-                    test-id="ptt-auto-send-toggle"
-                    aria-label="松开自动回车发送"
-                    :model-value="state.ptt.autoSendOnRelease"
-                    @update:model-value="emitPTTPatch({ autoSendOnRelease: $event })"
+                  <div class="meso-row-title">逆时针旋转</div>
+                  <MacSelect
+                    test-id="knob-ccw-select"
+                    aria-label="逆时针旋转动作"
+                    :model-value="currentLayer.knob.ccw"
+                    :options="actionSelectOptions"
+                    @update:model-value="updateKnobField('ccw', String($event))"
                   />
                 </div>
 
-                <div class="meso-row-compact">
-                  <div class="meso-row-title">自动切到豆包输入法</div>
-                  <MacSwitch
-                    test-id="ptt-switch-ime-toggle"
-                    aria-label="自动切到豆包输入法"
-                    :model-value="state.ptt.switchInputSource"
-                    @update:model-value="emitPTTPatch({ switchInputSource: $event })"
-                  />
-                </div>
-              </template>
-
-              <!-- Tap / Hold Mode Rows -->
-              <template v-else>
                 <div class="meso-row-compact">
                   <div class="meso-row-title">按一次</div>
                   <MacSelect
-                    test-id="keymap-short-select"
-                    aria-label="按一次动作"
-                    :model-value="selectedKeySlot.short"
+                    test-id="knob-press-select"
+                    aria-label="旋钮按一次动作"
+                    :model-value="currentLayer.knob.press"
                     :options="actionSelectOptions"
-                    @update:model-value="updateKeyField('short', String($event))"
+                    @update:model-value="updateKnobField('press', String($event))"
                   />
                 </div>
 
                 <div class="meso-row-compact">
                   <div class="meso-row-title">按两次</div>
                   <MacSelect
-                    test-id="key-double-select"
-                    aria-label="按两次动作"
-                    :model-value="normalizedSelectedKeyDouble"
+                    test-id="knob-double-press-select"
+                    aria-label="旋钮按两次动作"
+                    :model-value="normalizedKnobDoublePress"
                     :options="knobDoublePressOptions"
-                    @update:model-value="updateKeyField('double', String($event))"
+                    @update:model-value="updateKnobField('doublePress', String($event))"
                   />
                 </div>
 
                 <div class="meso-row-compact">
                   <div class="meso-row-title">长按</div>
                   <MacSelect
-                    test-id="keymap-long-select"
-                    aria-label="长按动作"
-                    :model-value="selectedKeySlot.long"
+                    test-id="knob-long-select"
+                    aria-label="旋钮长按动作"
+                    :model-value="currentLayer.knob.longPress"
                     :options="actionSelectOptions"
-                    @update:model-value="updateKeyField('long', String($event))"
+                    @update:model-value="updateKnobField('longPress', String($event))"
                   />
                 </div>
+              </div>
 
-                <div class="meso-row-compact">
-                  <div class="meso-row-title">目标应用</div>
-                  <MacSelect
-                    test-id="keymap-target-override-select"
-                    aria-label="目标应用"
-                    :model-value="selectedKeySlot.targetOverride ?? ''"
-                    :options="targetOverrideOptions"
-                    @update:model-value="updateKeyField('targetOverride', String($event))"
-                  />
-                </div>
-              </template>
-            </div>
-
-            <!-- Grouped Card 2: Explicit Opt-In Real-Machine Test -->
-            <div class="meso-group">
-              <div class="meso-row-compact flex-wrap">
-                <div class="min-w-0">
-                  <div class="meso-row-title">实机触发测试</div>
-                  <div class="meso-row-sub">
-                    目标 · {{ activeTarget?.name ?? "当前目标" }}
+              <!-- Sleek Single-Row Real-Machine Test Bar -->
+              <div class="meso-group">
+                <div class="meso-row-compact min-h-[42px]">
+                  <span
+                    class="shrink-0 whitespace-nowrap text-[13px] font-medium text-[var(--p-text-2)]"
+                    :title="`目标 · ${activeTarget?.name ?? '当前目标'}`"
+                  >
+                    实机测试
+                  </span>
+                  <div class="flex shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap">
+                    <button
+                      type="button"
+                      data-testid="inspector-test-knob-ccw"
+                      class="ui-btn-compact !px-2 !text-[12px]"
+                      @click="emit('triggerControl', 5, 'rotate_ccw')"
+                    >
+                      ↺ 逆转
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-test-knob-press"
+                      class="ui-btn-compact !px-2 !text-[12px]"
+                      @click="emit('triggerControl', 3, 'short_press')"
+                    >
+                      短按
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-test-knob-double"
+                      :disabled="!hasKnobDoublePress"
+                      class="ui-btn-compact !px-2 !text-[12px] disabled:opacity-45 disabled:cursor-default"
+                      @click="emit('triggerControl', 3, 'double_press')"
+                    >
+                      双击
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-test-knob-cw"
+                      class="ui-btn-compact !px-2 !text-[12px]"
+                      @click="emit('triggerControl', 4, 'rotate_cw')"
+                    >
+                      顺转 ↻
+                    </button>
                   </div>
                 </div>
-
-                <div v-if="isSelectedPTT" class="shrink-0">
-                  <button
-                    type="button"
-                    data-testid="inspector-test-ptt-hold"
-                    class="ui-btn-secondary"
-                    :style="
-                      state.pttActive
-                        ? { background: 'var(--p-green-soft)', color: 'var(--p-green)' }
-                        : undefined
-                    "
-                    @pointerdown.prevent="onRealTestPTTDown"
-                    @pointerup.prevent="onRealTestPTTUp"
-                    @pointerleave="onRealTestPTTUp"
-                    @pointercancel="onRealTestPTTUp"
-                  >
-                    {{ state.pttActive ? "松开结束说话" : "按住实机测试" }}
-                  </button>
-                </div>
-
-                <div v-else class="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="inspector-test-short"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'short_press')"
-                  >
-                    按一次
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="inspector-test-double"
-                    :disabled="!hasSelectedKeyDouble"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'double_press')"
-                  >
-                    按两次
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="inspector-test-long"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'long_press')"
-                  >
-                    长按
-                  </button>
-                </div>
               </div>
             </div>
-          </div>
-
-          <!-- Knob Bindings -->
-          <div v-else key="knob-panel" class="space-y-3.5">
-            <div class="meso-group">
-              <div class="meso-row-compact">
-                <div class="meso-row-title">顺时针旋转</div>
-                <MacSelect
-                  test-id="knob-cw-select"
-                  aria-label="顺时针旋转动作"
-                  :model-value="currentLayer.knob.cw"
-                  :options="actionSelectOptions"
-                  @update:model-value="updateKnobField('cw', String($event))"
-                />
-              </div>
-
-              <div class="meso-row-compact">
-                <div class="meso-row-title">逆时针旋转</div>
-                <MacSelect
-                  test-id="knob-ccw-select"
-                  aria-label="逆时针旋转动作"
-                  :model-value="currentLayer.knob.ccw"
-                  :options="actionSelectOptions"
-                  @update:model-value="updateKnobField('ccw', String($event))"
-                />
-              </div>
-
-              <div class="meso-row-compact">
-                <div class="meso-row-title">按一次</div>
-                <MacSelect
-                  test-id="knob-press-select"
-                  aria-label="旋钮按一次动作"
-                  :model-value="currentLayer.knob.press"
-                  :options="actionSelectOptions"
-                  @update:model-value="updateKnobField('press', String($event))"
-                />
-              </div>
-
-              <div class="meso-row-compact">
-                <div class="meso-row-title">按两次</div>
-                <MacSelect
-                  test-id="knob-double-press-select"
-                  aria-label="旋钮按两次动作"
-                  :model-value="normalizedKnobDoublePress"
-                  :options="knobDoublePressOptions"
-                  @update:model-value="updateKnobField('doublePress', String($event))"
-                />
-              </div>
-
-              <div class="meso-row-compact">
-                <div class="meso-row-title">长按</div>
-                <MacSelect
-                  test-id="knob-long-select"
-                  aria-label="旋钮长按动作"
-                  :model-value="currentLayer.knob.longPress"
-                  :options="actionSelectOptions"
-                  @update:model-value="updateKnobField('longPress', String($event))"
-                />
-              </div>
-            </div>
-
-            <div class="meso-group">
-              <div class="meso-row-compact flex-wrap">
-                <div class="min-w-0">
-                  <div class="meso-row-title">实机触发测试</div>
-                  <div class="meso-row-sub">目标 · {{ activeTarget?.name ?? "当前目标" }}</div>
-                </div>
-                <div class="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="inspector-test-knob-ccw"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', 5, 'rotate_ccw')"
-                  >
-                    ↺ 逆转
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="inspector-test-knob-press"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', 3, 'short_press')"
-                  >
-                    按一次
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="inspector-test-knob-double"
-                    :disabled="!hasKnobDoublePress"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', 3, 'double_press')"
-                  >
-                    按两次
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="inspector-test-knob-cw"
-                    class="ui-btn-secondary"
-                    @click="emit('triggerControl', 4, 'rotate_cw')"
-                  >
-                    顺转 ↻
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </Transition>
+          </Transition>
+        </div>
       </div>
     </div>
-    </div>
+
+    <!-- Centered Scene Picker Modal -->
+    <ScenePickerModal
+      :open="scenePickerOpen"
+      :presets="allPresets"
+      :active-preset-id="activePresetId"
+      :current-layer="currentLayer"
+      @close="scenePickerOpen = false"
+      @apply-preset="emit('applyPreset', $event)"
+      @open-save-preset="emit('openSavePreset', $event)"
+      @open-import-preset="emit('openImportPreset')"
+      @export-preset="(id, title) => emit('exportPreset', id, title)"
+      @delete-preset="emit('deletePreset', $event)"
+    />
+
+    <!-- Top-Right Concentric Meso Overflow Menu -->
+    <Teleport to="body">
+      <Transition name="popover-fade">
+        <div
+          v-if="moreMenuOpen"
+          ref="moreMenuRef"
+          role="menu"
+          aria-label="更多键位操作"
+          data-side="bottom"
+          data-testid="studio-more-popover"
+          class="meso-popover-menu"
+          :style="moreMenuStyle"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="studio-save-preset-btn"
+            class="meso-popover-item"
+            @click="onMoreSavePreset"
+          >
+            <span>保存当前方案</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="studio-import-preset-btn"
+            class="meso-popover-item"
+            @click="onMoreImportPreset"
+          >
+            <span>导入方案 JSON</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="studio-export-current-btn"
+            class="meso-popover-item"
+            @click="onMoreExportCurrent"
+          >
+            <span>导出当前方案</span>
+          </button>
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="reset-layer-btn"
+            class="meso-popover-item"
+            @click="onMoreResetLayer"
+          >
+            <span>恢复当前层默认</span>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
+
+<style scoped>
+.studio-scene-trigger {
+  background: var(--p-field);
+  box-shadow: var(--p-ring);
+}
+
+.studio-scene-trigger:hover {
+  background: var(--p-field-hover);
+}
+</style>

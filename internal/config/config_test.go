@@ -764,6 +764,12 @@ func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
 	cfg.Normalize()
 	for i, layer := range cfg.Layers {
 		for k, slot := range layer.Keys {
+			if i == 0 && k == 1 {
+				if slot.Double != "append_send" || slot.EffectiveDouble() != "append_send" {
+					t.Fatalf("layer 0 key 1 expected default Double=\"append_send\", got %+v", slot)
+				}
+				continue
+			}
 			if slot.Double != "none" || slot.EffectiveDouble() != "" {
 				t.Fatalf("layer %d key %d expected default Double=\"none\", got %+v", i, k, slot)
 			}

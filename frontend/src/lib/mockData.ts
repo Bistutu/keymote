@@ -64,6 +64,24 @@ export const BUILTIN_KEYMAP_PRESETS: KeymapPresetInfo[] = [
     builtin: true,
     layerCount: 2,
   },
+  {
+    id: "deep_reading_focus",
+    name: "沉浸阅读 · 长对话",
+    description: "面向长文精读与多会话跳转：默认旋钮上下滚屏、K2 单击发送/双击追加确认，一键切入会话跳转层",
+    summary: "K1 语音 · K2 发送/双击追加 · K3 侧边栏/双击 Diff · 2档精读与会话跳转",
+    category: "reading",
+    builtin: true,
+    layerCount: 2,
+  },
+  {
+    id: "terminal_workflow",
+    name: "终端调试 · 高效流",
+    description: "面向终端联调与高频指令确认：旋钮按压直开终端，K2 单击发送/双击追加确认，一键切入会话调度层",
+    summary: "旋钮终端 · K1 语音 · K2 发送/双击追加 · K3 终端/双击命令面板（2档）",
+    category: "terminal",
+    builtin: true,
+    layerCount: 2,
+  },
 ];
 
 // 构建默认三档「K3 切模式」键位层（对话滚动 ⇄ 会话切换 ⇄ 应用切换）
@@ -138,7 +156,7 @@ function createClassicThreeLayerLayers(): LayerConfig[] {
       subtitle: "自动跟随当前或锁定的 AI 编程助手，一键语音、审批确认、打断与滚动",
       keys: [
         { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
-        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "none", long: "focus" },
+        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "append_send", long: "focus" },
         { label: "取消 / 新建", mode: "tap_hold", short: "smart_cancel", double: "none", long: "new_chat" },
       ],
       knob: {
@@ -281,9 +299,71 @@ function createMultiAgentCommanderLayers(): LayerConfig[] {
   ];
 }
 
+// 构建「沉浸阅读 · 长对话」两档键位层（长文精读 ⇄ 会话跳转）
+function createDeepReadingFocusLayers(): LayerConfig[] {
+  // Step 1: 组装面向长对话阅读、追加发送与多会话跳转的两档图层
+  return [
+    {
+      index: 0,
+      id: "deep-read",
+      name: "长文精读",
+      subtitle: "旋转旋钮上下滚屏浏览长对话；K2 单击发送/双击追加发送/长按新建；K3 切换侧边栏/双击 Diff/长按切层",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "append_send", long: "new_chat" },
+        { label: "侧边栏 / Diff", mode: "tap_hold", short: "toggle_sidebar", double: "toggle_diff", long: "next_layer" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus", doublePress: "toggle_sidebar", longPress: "next_layer" },
+    },
+    {
+      index: 1,
+      id: "read-jump",
+      name: "会话跳转",
+      subtitle: "旋转切换上/下会话，旋钮按压切应用、双击快捷切换；K2 单击发送/双击追加发送；K3 切回精读",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "append_send", long: "new_chat" },
+        { label: "切回精读", mode: "tap_hold", short: "next_layer", double: "prev_layer", long: "toggle_sidebar" },
+      ],
+      knob: { cw: "next_session", ccw: "prev_session", press: "focus", doublePress: "quick_switcher", longPress: "next_layer" },
+    },
+  ];
+}
+
+// 构建「终端调试 · 高效流」两档键位层（开发调试 ⇄ 会话调度）
+function createTerminalWorkflowLayers(): LayerConfig[] {
+  // Step 1: 组装面向终端联调、命令面板与会话调度的两档图层
+  return [
+    {
+      index: 0,
+      id: "term-debug",
+      name: "开发调试",
+      subtitle: "旋转上下滚屏，旋钮按压直开终端、双击命令面板；K2 单击发送/双击追加发送/长按切模式；K3 终端/双击命令面板/长按 Diff",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "append_send", long: "toggle_mode" },
+        { label: "终端 / 命令面板", mode: "tap_hold", short: "toggle_terminal", double: "command_palette", long: "toggle_diff" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "toggle_terminal", doublePress: "command_palette", longPress: "next_layer" },
+    },
+    {
+      index: 1,
+      id: "term-sessions",
+      name: "会话调度",
+      subtitle: "旋转切换上/下会话，旋钮按压切应用、双击快捷切换；K2 单击发送/双击追加发送；K3 切回调试",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "确认 / 发送", mode: "tap_hold", short: "smart_confirm", double: "append_send", long: "new_chat" },
+        { label: "切回调试", mode: "tap_hold", short: "next_layer", double: "prev_layer", long: "toggle_terminal" },
+      ],
+      knob: { cw: "next_session", ccw: "prev_session", press: "focus", doublePress: "quick_switcher", longPress: "next_layer" },
+    },
+  ];
+}
+
 // 按内置预设标识符生成对应的键位层配置切片
 export function createPresetLayers(presetId: string): LayerConfig[] {
-  // Step 1: 按 6 套内置预设 ID 分发对应图层构建器，未知标识回退经典默认
+  // Step 1: 按 8 套内置预设 ID 分发对应图层构建器，未知标识回退经典默认
   if (presetId === "k3_mode_switch") return createK3ModeSwitchLayers();
   if (presetId === "k3_dual_mode") {
     const dual = createK3ModeSwitchLayers().slice(0, 2);
@@ -293,6 +373,8 @@ export function createPresetLayers(presetId: string): LayerConfig[] {
   if (presetId === "vibe_coding_review") return createVibeCodingReviewLayers();
   if (presetId === "voice_dictation_first") return createVoiceDictationFirstLayers();
   if (presetId === "multi_agent_commander") return createMultiAgentCommanderLayers();
+  if (presetId === "deep_reading_focus") return createDeepReadingFocusLayers();
+  if (presetId === "terminal_workflow") return createTerminalWorkflowLayers();
   return createClassicThreeLayerLayers();
 }
 

@@ -147,7 +147,7 @@ func (e *ActionEngine) executeDirectPTTAction(ctx context.Context, source, contr
 func (e *ActionEngine) cancelAutoSendIfNeeded(action targets.ActionID) {
 	// Step 1: 匹配会与延迟回车冲突的动作集合并取消定时器。
 	switch action {
-	case targets.ActionSend, targets.ActionSmartConfirm, targets.ActionApprove, targets.ActionNewChat,
+	case targets.ActionSend, targets.ActionAppendSend, targets.ActionSmartConfirm, targets.ActionApprove, targets.ActionNewChat,
 		targets.ActionReject, targets.ActionStop, targets.ActionSmartCancel,
 		targets.ActionNextLayer, targets.ActionPrevLayer, targets.ActionCycleTarget, targets.ActionPrevTarget:
 		e.mu.Lock()
@@ -581,6 +581,18 @@ func (e *ActionEngine) executeUniversalForegroundAction(ctx context.Context, ent
 	switch action {
 	case targets.ActionSmartConfirm, targets.ActionApprove, targets.ActionSend:
 		err = e.exec.SendShortcut(ctx, []string{"return"})
+	case targets.ActionAppendSend:
+		err = e.exec.SendShortcut(ctx, []string{"return"})
+		if err == nil {
+			t := time.NewTimer(120 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				err = ctx.Err()
+			case <-t.C:
+				err = e.exec.SendShortcut(ctx, []string{"return"})
+			}
+		}
 	case targets.ActionSmartCancel, targets.ActionReject, targets.ActionStop:
 		err = e.exec.SendShortcut(ctx, []string{"escape"})
 	case targets.ActionNewChat:

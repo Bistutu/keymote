@@ -706,6 +706,15 @@ func fallbackActionSpec(action ActionID) (config.ActionSpec, bool) {
 		return config.ActionSpec{Type: "dictation"}, true
 	case ActionSend, ActionApprove:
 		return config.ActionSpec{Type: "shortcut", Keys: []string{"return"}}, true
+	case ActionAppendSend:
+		// Step 0 携带 post-step DelayMs=120，确保两次回车之间精确间隔 120ms 且尾部无多余等待。
+		return config.ActionSpec{
+			Type: "sequence",
+			Steps: []config.ActionSpec{
+				{Type: "shortcut", Keys: []string{"return"}, DelayMs: 120},
+				{Type: "shortcut", Keys: []string{"return"}},
+			},
+		}, true
 	case ActionStop, ActionReject:
 		return config.ActionSpec{Type: "shortcut", Keys: []string{"escape"}}, true
 	case ActionNewChat:

@@ -654,6 +654,9 @@ func buildKeyPreviewSublabel(slot config.KeySlotConfig) string {
 		if dbl == targets.ActionSmartCancel || dbl == targets.ActionStop || dbl == targets.ActionReject {
 			return "双击取消"
 		}
+		if dbl == targets.ActionAppendSend {
+			return "双击追加"
+		}
 		return "双击 " + shortActionLabel(dbl)
 	}
 	// Step 2: 未配置双击时回退显示长按提示。

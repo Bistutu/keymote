@@ -9,8 +9,8 @@ import (
 
 func TestKeymapPresetsCatalogAndClassicDefault(t *testing.T) {
 	catalog := KeymapPresetCatalog()
-	if len(catalog) != 6 {
-		t.Fatalf("expected 6 built-in keymap presets in catalog, got %d", len(catalog))
+	if len(catalog) != 8 {
+		t.Fatalf("expected 8 built-in keymap presets in catalog, got %d", len(catalog))
 	}
 	wantOrder := []struct {
 		id         string
@@ -24,6 +24,8 @@ func TestKeymapPresetsCatalogAndClassicDefault(t *testing.T) {
 		{PresetVibeCodingReview, "review", 2, false},
 		{PresetVoiceDictationFirst, "voice", 2, false},
 		{PresetMultiAgentCommander, "multi-agent", 2, false},
+		{PresetDeepReadingFocus, "reading", 2, false},
+		{PresetTerminalWorkflow, "terminal", 2, false},
 	}
 	for i, want := range wantOrder {
 		got := catalog[i]
@@ -37,13 +39,16 @@ func TestKeymapPresetsCatalogAndClassicDefault(t *testing.T) {
 		}
 	}
 
-	// DefaultConfig preserves classic_three_layer as the out-of-box default.
+	// DefaultConfig preserves classic_three_layer as the out-of-box default (with K2 double=append_send).
 	cfg := DefaultConfig()
 	if cfg.KeymapPreset != PresetClassicThreeLayer {
 		t.Fatalf("expected default KeymapPreset=%q, got %q", PresetClassicThreeLayer, cfg.KeymapPreset)
 	}
 	if len(cfg.Layers) != 3 || cfg.Layers[0].ID != "active-agent" || cfg.Layers[1].ID != "app-switcher" || cfg.Layers[2].ID != "workspace" {
 		t.Fatalf("expected classic 3 default layers, got %+v", cfg.Layers)
+	}
+	if cfg.Layers[0].Keys[1].Short != "smart_confirm" || cfg.Layers[0].Keys[1].Double != "append_send" || cfg.Layers[0].Keys[1].Long != "focus" {
+		t.Fatalf("expected classic layer 0 K2 to default to smart_confirm/append_send/focus, got %+v", cfg.Layers[0].Keys[1])
 	}
 
 	// Verify k3_mode_switch has exact Knob / K1 / K2 / K3 layout.
@@ -85,7 +90,7 @@ func TestKeymapPresetsCatalogAndClassicDefault(t *testing.T) {
 }
 
 func TestDetectAllSixPresetsAndLegacyNonDestructiveLoad(t *testing.T) {
-	// 1. All 6 built-in presets detect uniquely and mutating any key yields "custom".
+	// 1. All 8 built-in presets detect uniquely and mutating any key yields "custom".
 	for _, p := range BuiltinKeymapPresets() {
 		if got := DetectKeymapPreset(p.Layers); got != p.ID {
 			t.Fatalf("DetectKeymapPreset(%q) = %q, want %q", p.ID, got, p.ID)
@@ -184,7 +189,7 @@ func TestCustomKeymapPresetStoreExportImportAndSecurity(t *testing.T) {
 		t.Fatalf("DetectKeymapPreset with customPresets = %q, want %q", got, saved.ID)
 	}
 	catalog := KeymapPresetCatalogWithCustom(list)
-	if len(catalog) != 7 || catalog[6].ID != saved.ID || catalog[6].Builtin || catalog[6].Category != PresetCustom {
+	if len(catalog) != 9 || catalog[8].ID != saved.ID || catalog[8].Builtin || catalog[8].Category != PresetCustom {
 		t.Fatalf("KeymapPresetCatalogWithCustom mismatch: len=%d last=%+v", len(catalog), catalog[len(catalog)-1])
 	}
 
@@ -200,6 +205,12 @@ func TestCustomKeymapPresetStoreExportImportAndSecurity(t *testing.T) {
 	}
 	if err := store.DeleteCustomKeymapPreset(PresetK3ModeSwitch); err == nil {
 		t.Fatalf("expected DeleteCustomKeymapPreset to reject built-in preset")
+	}
+	if err := store.DeleteCustomKeymapPreset(PresetDeepReadingFocus); err == nil {
+		t.Fatalf("expected DeleteCustomKeymapPreset to reject built-in deep_reading_focus preset")
+	}
+	if err := store.DeleteCustomKeymapPreset(PresetTerminalWorkflow); err == nil {
+		t.Fatalf("expected DeleteCustomKeymapPreset to reject built-in terminal_workflow preset")
 	}
 	if err := store.DeleteCustomKeymapPreset("../escape"); err == nil {
 		t.Fatalf("expected DeleteCustomKeymapPreset to reject path traversal")
