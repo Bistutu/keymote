@@ -124,6 +124,10 @@ export interface PTTConfig {
   autoFocusInput: boolean;
   autoSendOnRelease: boolean;
   autoSendDelayMs: number;
+  releaseDelayMs: number;
+  inputSourceSettleMs: number;
+  micWarmupEnabled: boolean;
+  autoSelectAU05Mic: boolean;
   switchInputSource: boolean;
   inputSourceId: string;
   maxHoldSec: number;
@@ -276,6 +280,16 @@ export interface UsageStats {
   hourlyActivity: number[];
 }
 
+export interface AudioInputStatus {
+  hasInput: boolean;
+  defaultName?: string;
+  defaultTransport?: string;
+  au05Detected: boolean;
+  au05IsDefault: boolean;
+  au05DeviceName?: string;
+  warmupActive: boolean;
+}
+
 export interface StudioState {
   revision?: number;
   appName: string;
@@ -301,6 +315,7 @@ export interface StudioState {
   hookServerRunning: boolean;
   ptt: PTTConfig;
   pttActive: boolean;
+  audioInput?: AudioInputStatus;
   keyPreviews?: KeyPreview[];
   permissions: PermissionStatus;
   device: DeviceInfo;

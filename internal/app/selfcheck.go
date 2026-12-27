@@ -12,7 +12,8 @@ import (
 
 // RunSelfCheck 执行系统一键就绪自检，测量前景/进程探测耗时并检查权限、豆包输入法、目标、Hook 与硬件。
 func (s *StudioService) RunSelfCheck() SelfCheckReport {
-	// Step 1: 测量 FrontmostApp 与 RunningApps 探测延迟并采集基础权限/设备状态。
+	// Step 1: 失效音频输入缓存，测量 FrontmostApp 与 RunningApps 探测延迟并采集基础权限/设备状态。
+	s.invalidateAudioInputCache()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	tFront := time.Now()
@@ -28,10 +29,13 @@ func (s *StudioService) RunSelfCheck() SelfCheckReport {
 		perms.InputMonitoring = true
 	}
 
-	// Step 2: 汇总权限、豆包输入法、运行中 AI 目标、Hook 服务与 AU05 硬件 6 项诊断结果。
-	items := make([]SelfCheckItem, 0, 6)
+	// Step 2: 汇总权限、豆包输入法、语音麦克风、运行中 AI 目标、Hook 服务与 AU05 硬件 7 项诊断结果。
+	items := make([]SelfCheckItem, 0, 7)
 	items = append(items, buildPermissionSelfCheckItems(perms)...)
 	items = append(items, s.buildDoubaoSelfCheckItem())
+	if audioItem, ok := s.buildAudioInputSelfCheckItem(); ok {
+		items = append(items, audioItem)
+	}
 	items = append(items, s.buildEnvironmentSelfCheckItems(ctx, front.Name, dev)...)
 
 	// Step 3: 返回带时间戳与延迟指标的自检报告。
@@ -97,6 +101,88 @@ func (s *StudioService) buildDoubaoSelfCheckItem() SelfCheckItem {
 		Status: "warn",
 		Detail: "未检测到豆包输入法，仍可通过右 Option 或自定义热键触发语音",
 	}
+}
+
+// buildAudioInputSelfCheckItem 只读探测系统默认麦克风，优先识别 AU05 2.4GHz USB 接收器与预热状态。
+func (s *StudioService) buildAudioInputSelfCheckItem() (SelfCheckItem, bool) {
+	// Step 1: 仅在执行器支持只读音频输入探测时执行检查。
+	inspector, ok := s.exec.(macos.AudioInputInspector)
+	if !ok {
+		return SelfCheckItem{}, false
+	}
+	summary := inspector.InspectAudioInputs()
+
+	// Step 2: 按无麦克风、AU05 默认/未设为默认、蓝牙通道与常规设备顺序生成诊断条目。
+	if !summary.HasInput {
+		return SelfCheckItem{
+			ID:     "audio_input",
+			Label:  "语音麦克风",
+			Status: "warn",
+			Detail: "未检测到可用麦克风（请插入 AU05 2.4GHz 接收器或连接外接麦克风）",
+		}, true
+	}
+	if au05Dev := findAU05AudioInput(summary); au05Dev != nil {
+		if au05Dev.IsDefault {
+			detail := "已就绪：AU05 2.4GHz 接收器麦克风（USB 通道）"
+			if warmer, ok := s.exec.(macos.AudioInputWarmer); ok && warmer.IsAU05AudioWarmupActive() {
+				detail = "已就绪：AU05 2.4GHz 接收器麦克风（USB 通道已预热）"
+			}
+			return SelfCheckItem{ID: "audio_input", Label: "语音麦克风", Status: "pass", Detail: detail}, true
+		}
+		return SelfCheckItem{
+			ID:     "audio_input",
+			Label:  "语音麦克风",
+			Status: "warn",
+			Detail: fmt.Sprintf("检测到 AU05 接收器麦克风，但当前默认输入是「%s」，建议在系统声音设置中切为 AU05", resolveDefaultAudioInputName(summary)),
+		}, true
+	}
+	if summary.DefaultDevice != nil && summary.DefaultDevice.Transport == "bluetooth" {
+		return SelfCheckItem{
+			ID:     "audio_input",
+			Label:  "语音麦克风",
+			Status: "pass",
+			Detail: fmt.Sprintf("默认麦克风：%s（蓝牙通道有唤醒与收尾延迟，建议保持 ≥450ms 松开收尾缓冲）", summary.DefaultDevice.Name),
+		}, true
+	}
+	return SelfCheckItem{
+		ID:     "audio_input",
+		Label:  "语音麦克风",
+		Status: "pass",
+		Detail: fmt.Sprintf("默认麦克风：%s", resolveDefaultAudioInputName(summary)),
+	}, true
+}
+
+// findAU05AudioInput 在输入设备列表中查找 AU05 2.4GHz USB 麦克风并优先返回默认设备。
+func findAU05AudioInput(summary macos.AudioInputSummary) *macos.AudioInputDevice {
+	// Step 1: 优先匹配已设为默认的 AU05 设备，再回退到首个 AU05 设备或默认设备指针。
+	var found *macos.AudioInputDevice
+	for i := range summary.Devices {
+		d := &summary.Devices[i]
+		if !macos.IsAU05AudioInput(*d) {
+			continue
+		}
+		if d.IsDefault {
+			return d
+		}
+		if found == nil {
+			found = d
+		}
+	}
+	if found == nil && summary.DefaultDevice != nil && macos.IsAU05AudioInput(*summary.DefaultDevice) {
+		return summary.DefaultDevice
+	}
+	return found
+}
+
+// resolveDefaultAudioInputName 从音频输入汇总中提取默认设备名称并回退到首个设备或通用文案。
+func resolveDefaultAudioInputName(summary macos.AudioInputSummary) string {
+	if summary.DefaultDevice != nil && strings.TrimSpace(summary.DefaultDevice.Name) != "" {
+		return summary.DefaultDevice.Name
+	}
+	if len(summary.Devices) > 0 && strings.TrimSpace(summary.Devices[0].Name) != "" {
+		return summary.Devices[0].Name
+	}
+	return "已连接输入设备"
 }
 
 // buildEnvironmentSelfCheckItems 生成运行中 AI 工具、本地 Hook 服务与 AU05 连接状态诊断项。

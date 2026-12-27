@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"keymote/internal/config"
 	"keymote/internal/engine"
 	"keymote/internal/macos"
+	"keymote/internal/stats"
 	"keymote/internal/targets"
 )
 
@@ -274,7 +277,7 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 	reqCfg := httptest.NewRequest(
 		http.MethodPost,
 		"http://127.0.0.1/api/ptt",
-		bytes.NewBufferString(`{"enabled":true,"triggerKeys":["right_opt"],"autoFocusInput":true,"autoSendOnRelease":true,"autoSendDelayMs":10,"switchInputSource":true,"inputSourceId":"com.bytedance.inputmethod.doubaoime","maxHoldSec":45}`),
+		bytes.NewBufferString(`{"enabled":true,"triggerKeys":["right_opt"],"autoFocusInput":true,"autoSendOnRelease":true,"autoSendDelayMs":10,"releaseDelayMs":0,"switchInputSource":true,"inputSourceId":"com.bytedance.inputmethod.doubaoime","maxHoldSec":45}`),
 	)
 	reqCfg.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recCfg, reqCfg)
@@ -590,6 +593,11 @@ func TestMesoPreferencesAndUsageStats(t *testing.T) {
 	}
 
 	// UsageStats counts simulated taps & voice PTT while excluding passive hook events
+	ptt := svc.GetSnapshot().PTT
+	ptt.ReleaseDelayMs = 0
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig(ReleaseDelayMs=0): %v", err)
+	}
 	_, _ = svc.SimulateStatus("antigravity", "running", "hook passive event")
 	_, _ = svc.SimulateInput(int(au05.ControlKey2), "short_press")
 	_, _ = svc.TriggerAction("antigravity", string(targets.ActionPushToTalk))
@@ -969,7 +977,12 @@ func TestStudioService_UsageStatsUnboundedPersistenceAndReset(t *testing.T) {
 		t.Fatalf("expected passive hook not to increment stats, got %+v", got)
 	}
 
-	// 2. Fire 110 actions (> 100 activity ring cap), including 5 voice actions.
+	// 2. Fire 110 actions (> 100 activity ring cap), including 5 voice actions (ReleaseDelayMs=0 for immediate finalize).
+	ptt := svc.GetSnapshot().PTT
+	ptt.ReleaseDelayMs = 0
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig(ReleaseDelayMs=0): %v", err)
+	}
 	for i := 0; i < 105; i++ {
 		if _, err := svc.TriggerAction("antigravity", string(targets.ActionSend)); err != nil {
 			t.Fatalf("TriggerAction send #%d: %v", i, err)
@@ -1468,4 +1481,517 @@ func TestStudioService_HardwareFailureHUDRateLimited(t *testing.T) {
 	if got := popNotices(); len(got) != 0 {
 		t.Fatalf("expected 0 HUD notices for simulator failures, got %+v", got)
 	}
+}
+
+// blockingFocusExecutor 在 FocusInputBox 期间阻塞直到上下文取消，用于验证带外 GestureUp 取消。
+type blockingFocusExecutor struct {
+	*macos.MockExecutor
+	entered chan struct{}
+	exited  chan struct{}
+	once    sync.Once
+}
+
+// FocusInputBox 通知已进入聚焦阶段并等待上下文被带外取消。
+func (e *blockingFocusExecutor) FocusInputBox(ctx context.Context, _ string, _ []string) (macos.FocusInputResult, error) {
+	// Step 1: 发送进入信号并阻塞直至 pttCtx 或聚焦超时取消。
+	e.once.Do(func() { close(e.entered) })
+	<-ctx.Done()
+	close(e.exited)
+	return macos.FocusInputResult{Focused: false, Method: "fallback", Detail: ctx.Err().Error()}, ctx.Err()
+}
+
+// TestStudioService_OutOfBandGestureUpCancelsPendingPTT 验证 runInputWorker 阻塞时带外 GestureUp 仍能立即中止 startPTT。
+func TestStudioService_OutOfBandGestureUpCancelsPendingPTT(t *testing.T) {
+	// Step 1: 注入阻塞型 FocusInputBox 执行器并启动服务。
+	tmpDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	mockExec.Permissions = macos.PermissionStatus{Accessibility: true, InputMonitoring: true}
+	mockExec.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	exec := &blockingFocusExecutor{
+		MockExecutor: mockExec,
+		entered:      make(chan struct{}),
+		exited:       make(chan struct{}),
+	}
+	svc, err := NewStudioService(ServiceOptions{
+		Version:          "0.5.3-test",
+		ConfigDir:        tmpDir,
+		HookHomeDir:      tmpDir,
+		HookPort:         0,
+		Executor:         exec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+		AntigravityOpts:  &engine.AntigravityOptions{BrainDir: tmpDir, ActivationDelay: 0},
+		CodexOpts:        &engine.CodexOptions{SessionsDir: tmpDir, BridgeURL: "-", ActivationDelay: 0},
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	if err := StartService(svc, context.Background()); err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	// Step 2: 投递 Key 1 GestureDown 使 runInputWorker 阻塞在 FocusInputBox 内。
+	svc.enqueueHIDInput(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown, Timestamp: time.Now().UTC()})
+	select {
+	case <-exec.entered:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for FocusInputBox to enter")
+	}
+
+	// Step 3: 通过 enqueueHIDInput 触发带外 CancelPendingPTT，验证 FocusInputBox 立即退出且零按下/抬起调用。
+	cancelStart := time.Now()
+	svc.enqueueHIDInput(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp, Timestamp: time.Now().UTC()})
+	select {
+	case <-exec.exited:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatalf("expected out-of-band GestureUp to cancel FocusInputBox promptly, elapsed=%v", time.Since(cancelStart))
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(svc.GetSnapshot().Activities) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "HoldKeyDown" || c.Method == "HoldKeyUp" {
+			t.Fatalf("canceled pending PTT must not emit %s, calls=%+v", c.Method, mockExec.RecordedCalls())
+		}
+	}
+	if svc.GetSnapshot().PTTActive {
+		t.Fatalf("expected PTTActive=false after out-of-band cancel")
+	}
+}
+
+// TestStudioService_SaturatedInputQueueNeverDropsGestureUp 验证 inputCh 完全饱和时 GestureUp 绝不丢失。
+func TestStudioService_SaturatedInputQueueNeverDropsGestureUp(t *testing.T) {
+	// Step 1: 构造未启动工作协程的 StudioService 并填满 inputCh。
+	tmpDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	svc, err := NewStudioService(ServiceOptions{
+		ConfigDir:        tmpDir,
+		HookHomeDir:      tmpDir,
+		HookPort:         0,
+		Executor:         mockExec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	for i := 0; i < cap(svc.inputCh); i++ {
+		svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW, Timestamp: time.Now().UTC()}
+	}
+
+	// Step 2: 在队满情况下入队 GestureUp，然后排空并断言松开事件完整保留。
+	svc.enqueueHIDInput(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp, Timestamp: time.Now().UTC()})
+	var foundUp bool
+	for {
+		select {
+		case ev := <-svc.inputCh:
+			if ev.Control == au05.ControlKey1 && ev.Gesture == au05.GestureUp {
+				foundUp = true
+			}
+		default:
+			if !foundUp {
+				t.Fatalf("expected GestureUp to survive saturated inputCh")
+			}
+			return
+		}
+	}
+}
+
+// newOfflineGraceTestService 构造带快速遥测虚拟 AU05 的测试服务，用于验证 !DeviceOnline 宽限释放。
+func newOfflineGraceTestService(t *testing.T, grace time.Duration) (*StudioService, *au05.VirtualTransport) {
+	// Step 1: 初始化存储、MockExecutor 与注入快速遥测间隔的 AU05 Manager。
+	t.Helper()
+	tmpDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	mockExec.Permissions = macos.PermissionStatus{Accessibility: true, InputMonitoring: true}
+	mockExec.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+
+	store, cfg, err := initConfigStore(ServiceOptions{ConfigDir: tmpDir})
+	if err != nil {
+		t.Fatalf("initConfigStore: %v", err)
+	}
+	cfg.PTT.ReleaseDelayMs = 0
+	cfg.PTT.InputSourceSettleMs = 0
+	opts := ServiceOptions{
+		Version:          "0.5.3-test",
+		ConfigDir:        tmpDir,
+		HookHomeDir:      tmpDir,
+		HookPort:         0,
+		Executor:         mockExec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+		AntigravityOpts:  &engine.AntigravityOptions{BrainDir: tmpDir, ActivationDelay: 0},
+		CodexOpts:        &engine.CodexOptions{SessionsDir: tmpDir, BridgeURL: "-", ActivationDelay: 0},
+	}
+	vt := au05.NewVirtualTransport()
+	mgr := au05.NewManager(au05.ManagerOptions{
+		InitialMode:              au05.ModeVirtual,
+		TelemetryInterval:        25 * time.Millisecond,
+		StandbyTelemetryInterval: 25 * time.Millisecond,
+		VirtualFactory:           func() *au05.VirtualTransport { return vt },
+	})
+	targetMgr, err := initTargetManager(store, mockExec, cfg, opts)
+	if err != nil {
+		t.Fatalf("initTargetManager: %v", err)
+	}
+	actionEngine := engine.NewActionEngine(cfg, store, targetMgr, mockExec)
+	usageStore := stats.NewStore(filepath.Join(store.BaseDir(), "usage_stats.json"))
+	svc := buildStudioServiceInstance(opts, store, usageStore, cfg, mockExec, targetMgr, actionEngine, mgr)
+	svc.offlineReleaseGrace = grace
+	if err := initHookInfrastructure(svc, cfg, opts); err != nil {
+		t.Fatalf("initHookInfrastructure: %v", err)
+	}
+	svc.bindConfigPersister()
+	svc.registerSubscriptions()
+	if err := StartService(svc, context.Background()); err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseService(svc) })
+	return svc, vt
+}
+
+// TestStudioService_OfflineFlapGraceAndImmediateDisconnect 验证瞬时离线不断麦、持续离线到期释放以及物理断连立即释放。
+func TestStudioService_OfflineFlapGraceAndImmediateDisconnect(t *testing.T) {
+	// Step 1: 启动带 180ms 离线宽限期的服务并按住 Key 1 进入 PTT。
+	svc, vt := newOfflineGraceTestService(t, 180*time.Millisecond)
+	if _, err := svc.SimulateKeyHold(int(au05.ControlKey1), true); err != nil {
+		t.Fatalf("SimulateKeyHold down: %v", err)
+	}
+
+	// Step 2: 模拟短暂 !DeviceOnline 抖动并在宽限期内恢复，确认 PTT 保持激活。
+	vt.SetDeviceOnline(false)
+	waitForCondition(t, 400*time.Millisecond, func() bool { return !svc.au05Mgr.State().DeviceOnline }, "DeviceOnline=false flap")
+	if !svc.GetSnapshot().PTTActive {
+		t.Fatalf("brief !DeviceOnline flap must NOT drop active PTT")
+	}
+	vt.SetDeviceOnline(true)
+	waitForCondition(t, 400*time.Millisecond, func() bool { return svc.au05Mgr.State().DeviceOnline }, "DeviceOnline=true recovery")
+	time.Sleep(240 * time.Millisecond)
+	if !svc.GetSnapshot().PTTActive {
+		t.Fatalf("recovered !DeviceOnline flap must cancel timer and keep PTT active")
+	}
+
+	// Step 3: 模拟持续 !DeviceOnline 超过宽限期，确认 PTT 被自动释放。
+	vt.SetDeviceOnline(false)
+	waitForCondition(t, 400*time.Millisecond, func() bool { return !svc.au05Mgr.State().DeviceOnline }, "sustained DeviceOnline=false")
+	waitForCondition(t, 500*time.Millisecond, func() bool { return !svc.GetSnapshot().PTTActive }, "PTT released after grace")
+
+	// Step 4: 恢复在线重新按住 PTT，物理断连（!Connected）必须 0ms 立即释放。
+	vt.SetDeviceOnline(true)
+	waitForCondition(t, 400*time.Millisecond, func() bool { return svc.au05Mgr.State().DeviceOnline }, "DeviceOnline=true before disconnect")
+	if _, err := svc.SimulateKeyHold(int(au05.ControlKey1), true); err != nil {
+		t.Fatalf("SimulateKeyHold re-hold: %v", err)
+	}
+	t0 := time.Now()
+	if _, err := svc.SafeDisconnectDevice(); err != nil {
+		t.Fatalf("SafeDisconnectDevice: %v", err)
+	}
+	if svc.GetSnapshot().PTTActive {
+		t.Fatalf("physical disconnect must release PTT immediately")
+	}
+	if elapsed := time.Since(t0); elapsed >= 150*time.Millisecond {
+		t.Fatalf("expected immediate disconnect release (<150ms), got %v", elapsed)
+	}
+}
+
+// waitForCondition 轮询等待条件满足，超时则直接终止当前测试。
+func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool, desc string) {
+	// Step 1: 按 10ms 步长轮询目标条件直到超时。
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %v waiting for %s", timeout, desc)
+}
+
+// TestStudioService_RunSelfCheckAudioInput 验证自检对无麦克风、AU05 默认/未默认、预热态、蓝牙与普通 USB 麦克风的提示结果。
+func TestStudioService_RunSelfCheckAudioInput(t *testing.T) {
+	// Step 1: 创建测试服务并构造查找 audio_input 条目的辅助函数。
+	svc, mockExec := newTestStudioService(t)
+	findAudio := func(rep SelfCheckReport) SelfCheckItem {
+		for _, item := range rep.Items {
+			if item.ID == "audio_input" {
+				return item
+			}
+		}
+		t.Fatalf("expected audio_input item in self check report, got %+v", rep.Items)
+		return SelfCheckItem{}
+	}
+
+	// Step 2: 校验无麦克风、AU05 默认（未预热/已预热）与 AU05 非默认（UU远程默认）四种情况。
+	mockExec.AudioInputs = &macos.AudioInputSummary{HasInput: false}
+	noMic := findAudio(svc.RunSelfCheck())
+	if noMic.Status != "warn" || !strings.Contains(noMic.Detail, "AU05 2.4GHz 接收器") {
+		t.Fatalf("expected warn with AU05 2.4GHz receiver tip when HasInput=false, got %+v", noMic)
+	}
+
+	au05Default := macos.AudioInputDevice{Name: "AU05", Transport: "usb", IsDefault: true}
+	mockExec.AudioInputs = &macos.AudioInputSummary{HasInput: true, DefaultDevice: &au05Default, Devices: []macos.AudioInputDevice{au05Default}}
+	au05Idle := findAudio(svc.RunSelfCheck())
+	if au05Idle.Status != "pass" || au05Idle.Detail != "已就绪：AU05 2.4GHz 接收器麦克风（USB 通道）" {
+		t.Fatalf("unexpected AU05 idle self-check item: %+v", au05Idle)
+	}
+	if _, err := mockExec.StartAU05AudioWarmup(); err != nil {
+		t.Fatalf("StartAU05AudioWarmup: %v", err)
+	}
+	au05Warm := findAudio(svc.RunSelfCheck())
+	if au05Warm.Status != "pass" || au05Warm.Detail != "已就绪：AU05 2.4GHz 接收器麦克风（USB 通道已预热）" {
+		t.Fatalf("unexpected AU05 warm self-check item: %+v", au05Warm)
+	}
+	mockExec.StopAU05AudioWarmup()
+
+	uuDev := macos.AudioInputDevice{Name: "UU远程虚拟音频设备", Transport: "virtual", IsDefault: true}
+	au05NonDefault := macos.AudioInputDevice{Name: "AU05", Transport: "usb", IsDefault: false}
+	mockExec.AudioInputs = &macos.AudioInputSummary{
+		HasInput:      true,
+		DefaultDevice: &uuDev,
+		Devices:       []macos.AudioInputDevice{uuDev, au05NonDefault},
+	}
+	notDefault := findAudio(svc.RunSelfCheck())
+	if notDefault.Status != "warn" || !strings.Contains(notDefault.Detail, "UU远程虚拟音频设备") || !strings.Contains(notDefault.Detail, "默认输入") {
+		t.Fatalf("expected warn when AU05 present but not default, got %+v", notDefault)
+	}
+
+	// Step 3: 校验无 AU05 时的蓝牙耳机与通用 USB 麦克风输出。
+	btDev := macos.AudioInputDevice{Name: "AirPods Pro", Transport: "bluetooth", IsDefault: true}
+	mockExec.AudioInputs = &macos.AudioInputSummary{HasInput: true, DefaultDevice: &btDev, Devices: []macos.AudioInputDevice{btDev}}
+	btItem := findAudio(svc.RunSelfCheck())
+	if btItem.Status != "pass" || !strings.Contains(btItem.Detail, "AirPods Pro") || !strings.Contains(btItem.Detail, "450ms") {
+		t.Fatalf("expected pass with Bluetooth tip, got %+v", btItem)
+	}
+
+	usbDev := macos.AudioInputDevice{Name: "Generic USB Mic", Transport: "usb", IsDefault: true}
+	mockExec.AudioInputs = &macos.AudioInputSummary{HasInput: true, DefaultDevice: &usbDev, Devices: []macos.AudioInputDevice{usbDev}}
+	usbItem := findAudio(svc.RunSelfCheck())
+	if usbItem.Status != "pass" || !strings.Contains(usbItem.Detail, "Generic USB Mic") {
+		t.Fatalf("expected pass for USB mic, got %+v", usbItem)
+	}
+}
+
+// TestStudioService_AudioWarmupLifecycle 验证 AU05 USB 预热在硬件在线、待机、断连、休眠、切换模式、关闭及错误抑制下的完整生命周期。
+func TestStudioService_AudioWarmupLifecycle(t *testing.T) {
+	// Step 1: 确认默认虚拟模式下不会启动音频预热，硬件在线后才启动且幂等。
+	svc, mockExec := newTestStudioService(t)
+	hwOnline := au05.DeviceState{Mode: au05.ModeAuto, ActiveTransport: "iokit", Connected: true, DeviceOnline: true}
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("virtual mode must not start AU05 audio warmup")
+	}
+	svc.syncAudioWarmup(hwOnline)
+	svc.syncAudioWarmup(hwOnline)
+	if starts, stops := mockExec.WarmupCounts(); !mockExec.IsAU05AudioWarmupActive() || starts != 1 || stops != 0 {
+		t.Fatalf("expected single active warmup start, active=%v starts=%d stops=%d", mockExec.IsAU05AudioWarmupActive(), starts, stops)
+	}
+
+	// Step 2: 验证待机、休眠、安全断开与退出路径都会停止预热。
+	svc.syncAudioWarmup(au05.DeviceState{Mode: au05.ModeAuto, ActiveTransport: "iokit", Connected: true, DeviceOnline: false})
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup stopped when DeviceOnline=false")
+	}
+	svc.syncAudioWarmup(hwOnline)
+	HandleSystemSleep(svc)
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup stopped on HandleSystemSleep")
+	}
+	svc.syncAudioWarmup(hwOnline)
+	if _, err := svc.SetTransportMode("virtual"); err != nil {
+		t.Fatalf("SetTransportMode(virtual): %v", err)
+	}
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup stopped on SetTransportMode(virtual)")
+	}
+	svc.syncAudioWarmup(hwOnline)
+	if _, err := svc.SafeDisconnectDevice(); err != nil {
+		t.Fatalf("SafeDisconnectDevice: %v", err)
+	}
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup stopped on SafeDisconnectDevice")
+	}
+
+	// Step 3: 验证关闭开关抑制预热，以及失败后抑制重试直至断连重连或更新 PTT 配置。
+	ptt := svc.GetSnapshot().PTT
+	ptt.MicWarmupEnabled = false
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig(MicWarmupEnabled=false): %v", err)
+	}
+	svc.syncAudioWarmup(hwOnline)
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup disabled when MicWarmupEnabled=false")
+	}
+	ptt.MicWarmupEnabled = true
+	mockExec.SetWarmupErr(errors.New("coreaudio busy"))
+	mockExec.ResetCalls()
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig(MicWarmupEnabled=true): %v", err)
+	}
+	svc.syncAudioWarmup(hwOnline)
+	svc.syncAudioWarmup(hwOnline)
+	startCalls := 0
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "StartAU05AudioWarmup" {
+			startCalls++
+		}
+	}
+	if startCalls != 1 {
+		t.Fatalf("expected failed warmup to suppress retries (1 call), got %d", startCalls)
+	}
+	mockExec.SetWarmupErr(nil)
+	svc.syncAudioWarmup(au05.DeviceState{Mode: au05.ModeAuto, Connected: false})
+	svc.syncAudioWarmup(hwOnline)
+	if !mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected disconnect to clear failure flag and restart warmup when back online")
+	}
+	mockExec.SetWarmupErr(errors.New("temporary failure"))
+	mockExec.StopAU05AudioWarmup()
+	svc.syncAudioWarmup(hwOnline)
+	mockExec.SetWarmupErr(nil)
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig reset retry flag: %v", err)
+	}
+	svc.syncAudioWarmup(hwOnline)
+	if !mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected UpdatePTTConfig to clear failure flag and allow warmup restart")
+	}
+	if err := CloseService(svc); err != nil {
+		t.Fatalf("CloseService: %v", err)
+	}
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected warmup stopped on CloseService")
+	}
+}
+
+// hijackedAU05AudioSummary 构造 UU远程虚拟音频设备抢占 AU05 默认输入的测试快照。
+func hijackedAU05AudioSummary() *macos.AudioInputSummary {
+	uu := macos.AudioInputDevice{Name: "UU远程虚拟音频设备", Transport: "virtual", IsDefault: true}
+	au := macos.AudioInputDevice{Name: "AU05", Transport: "usb", IsDefault: false}
+	return &macos.AudioInputSummary{
+		HasInput:      true,
+		DefaultDevice: &uu,
+		Devices:       []macos.AudioInputDevice{uu, au},
+	}
+}
+
+// TestStudioService_SelectAU05AudioInputRPCAndHTTP 验证一键切回 AU05 麦克风的 RPC 与 HTTP 路由。
+func TestStudioService_SelectAU05AudioInputRPCAndHTTP(t *testing.T) {
+	// Step 1: 模拟 UU远程虚拟音频设备抢占默认输入并验证 RPC 切回与缓存刷新。
+	svc, mockExec := newTestStudioService(t)
+	mockExec.AudioInputs = hijackedAU05AudioSummary()
+	svc.invalidateAudioInputCache()
+	before := svc.GetSnapshot()
+	if before.AudioInput == nil || !before.AudioInput.AU05Detected || before.AudioInput.AU05IsDefault || before.AudioInput.DefaultName != "UU远程虚拟音频设备" {
+		t.Fatalf("unexpected hijacked AudioInput snapshot: %+v", before.AudioInput)
+	}
+
+	afterRPC, err := svc.SelectAU05AudioInput()
+	if err != nil {
+		t.Fatalf("SelectAU05AudioInput: %v", err)
+	}
+	if afterRPC.AudioInput == nil || !afterRPC.AudioInput.AU05IsDefault || afterRPC.AudioInput.DefaultName != "AU05" || afterRPC.AudioInput.DefaultTransport != "usb" {
+		t.Fatalf("expected AU05 default after RPC, got %+v", afterRPC.AudioInput)
+	}
+
+	// Step 2: 再次模拟抢占并验证 HTTP POST /api/audio/select-au05 与方法校验。
+	mockExec.AudioInputs = hijackedAU05AudioSummary()
+	svc.invalidateAudioInputCache()
+	handler := NewHTTPBridgeHandler(svc)
+	recGet := httptest.NewRecorder()
+	handler.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/audio/select-au05", nil))
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /api/audio/select-au05, got %d", recGet.Code)
+	}
+
+	recPost := httptest.NewRecorder()
+	handler.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/audio/select-au05", nil))
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("POST /api/audio/select-au05 failed: %d %s", recPost.Code, recPost.Body.String())
+	}
+	var afterHTTP StudioState
+	if err := json.NewDecoder(recPost.Body).Decode(&afterHTTP); err != nil {
+		t.Fatalf("decode select-au05 response: %v", err)
+	}
+	if afterHTTP.AudioInput == nil || !afterHTTP.AudioInput.AU05IsDefault || afterHTTP.AudioInput.DefaultName != "AU05" {
+		t.Fatalf("expected AU05 default after HTTP bridge, got %+v", afterHTTP.AudioInput)
+	}
+}
+
+// TestStudioService_AutoSelectAU05MicGuard 验证防抢占开关默认关闭、虚拟模式跳过、硬件在线自动切回 AU05。
+func TestStudioService_AutoSelectAU05MicGuard(t *testing.T) {
+	// Step 1: 默认关闭 AutoSelectAU05Mic 时，硬件在线也不主动改写默认输入。
+	svc, mockExec := newTestStudioService(t)
+	mockExec.AudioInputs = hijackedAU05AudioSummary()
+	svc.invalidateAudioInputCache()
+	hwOnline := au05.DeviceState{Mode: au05.ModeAuto, ActiveTransport: "iokit", Connected: true, DeviceOnline: true}
+	svc.syncAudioWarmup(hwOnline)
+	if st := svc.getAudioInputStatus(true); st == nil || st.AU05IsDefault {
+		t.Fatalf("default AutoSelectAU05Mic=false must not hijack mic, got %+v", st)
+	}
+
+	// Step 2: 开启开关后虚拟模式仍跳过，硬件在线时自动将默认输入切回 AU05。
+	ptt := svc.GetSnapshot().PTT
+	ptt.AutoSelectAU05Mic = true
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig(AutoSelectAU05Mic=true): %v", err)
+	}
+	svc.syncAudioWarmup(au05.DeviceState{Mode: au05.ModeVirtual, ActiveTransport: "virtual", Connected: true, DeviceOnline: true})
+	if st := svc.getAudioInputStatus(true); st == nil || st.AU05IsDefault {
+		t.Fatalf("virtual mode must not auto-select AU05 mic, got %+v", st)
+	}
+	svc.syncAudioWarmup(hwOnline)
+	if st := svc.getAudioInputStatus(false); st == nil || !st.AU05IsDefault || st.DefaultName != "AU05" {
+		t.Fatalf("expected hardware online with AutoSelectAU05Mic=true to restore AU05, got %+v", st)
+	}
+}
+
+// TestStudioService_AudioHijackHUDThrottled 验证真实硬件 ptt_start 在麦克风被抢占时按 60 秒节流弹出 HUD 提醒。
+func TestStudioService_AudioHijackHUDThrottled(t *testing.T) {
+	// Step 1: 注入虚拟时钟与抢占态音频汇总，捕获 HUD 通知。
+	svc, mockExec := newTestStudioService(t)
+	mockExec.AudioInputs = hijackedAU05AudioSummary()
+	svc.invalidateAudioInputCache()
+	now := time.Date(2026, 12, 27, 11, 45, 0, 0, time.UTC)
+	svc.mu.Lock()
+	svc.hwFailNowFn = func() time.Time { return now }
+	svc.mu.Unlock()
+
+	var hudMu sync.Mutex
+	var titles, bodies []string
+	SetHUDFeedbackCallback(svc, func(title, body string) {
+		hudMu.Lock()
+		titles = append(titles, title)
+		bodies = append(bodies, body)
+		hudMu.Unlock()
+	})
+	hwEntry := engine.ActivityEntry{Source: "hardware", Gesture: "ptt_start", OK: true}
+
+	// Step 2: 首次触发提醒，20 秒内抑制重复，非硬件来源忽略，超过 60 秒后再次提醒。
+	svc.notifyAudioHijackHUDIfNeeded(hwEntry)
+	now = now.Add(20 * time.Second)
+	svc.notifyAudioHijackHUDIfNeeded(hwEntry)
+	now = now.Add(50 * time.Second)
+	svc.notifyAudioHijackHUDIfNeeded(engine.ActivityEntry{Source: "ui", Gesture: "ptt_start", OK: true})
+	hudMu.Lock()
+	if len(titles) != 1 || titles[0] != "麦克风提醒" || !strings.Contains(bodies[0], "UU远程虚拟音频设备") {
+		hudMu.Unlock()
+		t.Fatalf("expected single hijack HUD notice, got titles=%v bodies=%v", titles, bodies)
+	}
+	hudMu.Unlock()
+
+	svc.notifyAudioHijackHUDIfNeeded(hwEntry)
+	hudMu.Lock()
+	if len(titles) != 2 {
+		hudMu.Unlock()
+		t.Fatalf("expected second hijack HUD after 60s cooldown, got %d (%v)", len(titles), titles)
+	}
+	hudMu.Unlock()
 }

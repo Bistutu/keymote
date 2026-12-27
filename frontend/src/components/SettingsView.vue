@@ -43,6 +43,7 @@ const emit = defineEmits<{
   setAutoFollow: [enabled: boolean];
   setAutoJumpOnKey: [enabled: boolean];
   updatePtt: [ptt: PTTConfig];
+  selectAu05Mic: [];
   setTransportMode: [mode: TransportMode];
   updateHardwareSettings: [settings: HardwareSettings];
   reconnectDevice: [];
@@ -92,6 +93,27 @@ const maxHoldOptions: MacSelectOption[] = [
   { value: 60, label: "60 秒" },
   { value: 120, label: "120 秒" },
 ];
+const releaseDelayOptions: MacSelectOption[] = [
+  { value: 0, label: "0ms · 立即松开" },
+  { value: 200, label: "200ms · 轻度缓冲" },
+  { value: 320, label: "320ms · 标准推荐（2.4GHz 接收器）" },
+  { value: 450, label: "450ms · 稳妥防漏字" },
+  { value: 650, label: "650ms · 强力防漏字" },
+  { value: 900, label: "900ms · 极稳防吞字" },
+];
+const autoSendDelayOptions: MacSelectOption[] = [
+  { value: 150, label: "150ms · 极速" },
+  { value: 260, label: "260ms · 标准" },
+  { value: 450, label: "450ms · 云端识别推荐" },
+  { value: 700, label: "700ms · 稳妥上屏" },
+  { value: 1000, label: "1000ms · 长句推荐" },
+];
+const imeSettleOptions: MacSelectOption[] = [
+  { value: 0, label: "0ms · 立即触发" },
+  { value: 35, label: "35ms · 标准推荐" },
+  { value: 80, label: "80ms · 稳妥" },
+  { value: 150, label: "150ms · 慢速系统" },
+];
 const pttPreset = ref("right_opt");
 const pttCustomKey = ref("");
 
@@ -114,6 +136,47 @@ watch(
 function patchPtt(patch: Partial<PTTConfig>) {
   emit("updatePtt", { ...props.state.ptt, ...patch });
 }
+
+const audioInputSummary = computed(() => {
+  const ai = props.state.audioInput;
+  if (!ai) return null;
+  if (ai.au05Detected && !ai.au05IsDefault) {
+    return {
+      title: ai.defaultName?.trim() || "其他输入设备",
+      subtitle: "远程软件或虚拟音频设备可能抢占了麦克风，导致语音漏字或无声",
+      statusText: "非 AU05 默认",
+      pillClass: "status-pill-waiting",
+      canSwitchBack: true,
+    };
+  }
+  if (ai.au05IsDefault) {
+    return {
+      title: ai.defaultName?.trim() || ai.au05DeviceName?.trim() || "AU05",
+      subtitle: ai.warmupActive
+        ? "AU05 2.4GHz USB 接收器 · 音频通道已预热"
+        : "AU05 2.4GHz USB 接收器 · 默认输入",
+      statusText: "已就绪",
+      pillClass: "status-pill-done",
+      canSwitchBack: false,
+    };
+  }
+  if (!ai.hasInput) {
+    return {
+      title: "未检测到麦克风",
+      subtitle: "请插入 AU05 2.4GHz USB 接收器或连接外接麦克风",
+      statusText: "未检测到",
+      pillClass: "status-pill-waiting",
+      canSwitchBack: false,
+    };
+  }
+  return {
+    title: ai.defaultName?.trim() || "默认输入设备",
+    subtitle: "当前默认输入设备已就绪",
+    statusText: "正常",
+    pillClass: "status-pill-done",
+    canSwitchBack: false,
+  };
+});
 
 // 切换豆包语音热键预设，非自定义选项立即生效
 function onPttPresetChange(val: string | number) {
@@ -271,6 +334,22 @@ interface CleanCheckRow {
   pillClass: string;
 }
 
+// 将 AU05 硬件自检项格式化为简洁的连接状态行
+function formatAu05CheckRow(item: SelfCheckItem): CleanCheckRow {
+  // Step 1: 按传输模式与在线状态映射中文胶囊标签
+  const d = props.state.device;
+  if (d.connected && d.transportMode === "virtual") {
+    return { id: item.id, label: "AU05 硬件", statusText: "模拟模式", pillClass: "status-pill-done" };
+  }
+  if (d.connected && d.bodyOnline) {
+    return { id: item.id, label: "AU05 硬件", statusText: "已连接", pillClass: "status-pill-done" };
+  }
+  if (d.connected && !d.bodyOnline) {
+    return { id: item.id, label: "AU05 硬件", statusText: "休眠中", pillClass: "status-pill-todo" };
+  }
+  return { id: item.id, label: "AU05 硬件", statusText: "未连接", pillClass: "status-pill-waiting" };
+}
+
 // 将单条自检原始项格式化为去术语、面向用户的中文状态行
 function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
   // Step 1: 过滤已在上方「系统权限」卡片展示的重复权限项
@@ -278,17 +357,7 @@ function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
 
   // Step 2: 按检查项 ID 映射人类可读名称与简洁状态胶囊
   if (item.id === "au05_device") {
-    const d = props.state.device;
-    if (d.connected && d.transportMode === "virtual") {
-      return { id: item.id, label: "AU05 硬件", statusText: "模拟模式", pillClass: "status-pill-done" };
-    }
-    if (d.connected && d.bodyOnline) {
-      return { id: item.id, label: "AU05 硬件", statusText: "已连接", pillClass: "status-pill-done" };
-    }
-    if (d.connected && !d.bodyOnline) {
-      return { id: item.id, label: "AU05 硬件", statusText: "休眠中", pillClass: "status-pill-todo" };
-    }
-    return { id: item.id, label: "AU05 硬件", statusText: "未连接", pillClass: "status-pill-waiting" };
+    return formatAu05CheckRow(item);
   }
 
   if (item.id === "doubao_ime") {
@@ -297,6 +366,17 @@ function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
       id: item.id,
       label: "豆包语音输入法",
       statusText: ok ? "已就绪" : "未安装",
+      pillClass: ok ? "status-pill-done" : "status-pill-waiting",
+    };
+  }
+
+  if (item.id === "audio_input") {
+    const ok = item.status === "pass";
+    const nonAu05Default = item.status === "warn" && item.detail.includes("默认输入");
+    return {
+      id: item.id,
+      label: "语音麦克风",
+      statusText: nonAu05Default ? "非 AU05 默认" : ok ? "已就绪" : "未检测到",
       pillClass: ok ? "status-pill-done" : "status-pill-waiting",
     };
   }
@@ -334,7 +414,7 @@ function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
   };
 }
 
-const cleanCheckOrder = ["au05_device", "doubao_ime", "ai_targets", "hook_server"];
+const cleanCheckOrder = ["au05_device", "doubao_ime", "audio_input", "ai_targets", "hook_server"];
 
 const cleanSelfCheckRows = computed<CleanCheckRow[]>(() => {
   const report = props.selfCheckReport;
@@ -558,6 +638,32 @@ onUnmounted(() => {
 
       <!-- 2. 语音输入 -->
       <template v-else-if="section === 'voice'">
+        <section v-if="state.audioInput && audioInputSummary">
+          <div class="meso-section-title">系统麦克风状态</div>
+          <div class="meso-group" data-testid="settings-audio-input-card">
+            <div class="meso-row">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="meso-row-title truncate">{{ audioInputSummary.title }}</span>
+                  <span class="status-pill shrink-0" :class="audioInputSummary.pillClass">
+                    {{ audioInputSummary.statusText }}
+                  </span>
+                </div>
+                <div class="meso-row-sub">{{ audioInputSummary.subtitle }}</div>
+              </div>
+              <button
+                v-if="audioInputSummary.canSwitchBack"
+                type="button"
+                data-testid="settings-select-au05-mic"
+                class="ui-btn-primary shrink-0"
+                @click="emit('selectAu05Mic')"
+              >
+                一键切回 AU05
+              </button>
+            </div>
+          </div>
+        </section>
+
         <section>
           <div class="meso-section-title">豆包按住说话 (Push-to-Talk)</div>
           <div class="meso-group">
@@ -611,12 +717,66 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
+              <div>
+                <div class="meso-row-title">AU05 接收器麦克风预热</div>
+                <div class="meso-row-sub">保持 AU05 2.4GHz USB 接收器音频通道在线，消除按下说话前几个字延迟（仅预热不录音，休眠自动关闭）</div>
+              </div>
+              <MacSwitch
+                test-id="settings-ptt-mic-warmup"
+                aria-label="AU05 接收器麦克风预热"
+                :model-value="state.ptt.micWarmupEnabled ?? true"
+                @update:model-value="patchPtt({ micWarmupEnabled: $event })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">防抢占：自动保持 AU05 为默认麦克风</div>
+                <div class="meso-row-sub">当远程软件或虚拟设备切走麦克风时，AU05 在线后自动切回</div>
+              </div>
+              <MacSwitch
+                test-id="settings-ptt-auto-select-mic"
+                aria-label="防抢占：自动保持 AU05 为默认麦克风"
+                :model-value="state.ptt.autoSelectAU05Mic ?? false"
+                @update:model-value="patchPtt({ autoSelectAU05Mic: $event })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">松开收尾缓冲</div>
+                <div class="meso-row-sub">松键后延迟抬起热键，覆盖 2.4GHz 接收器与语音输入法收尾缓冲，防结尾漏字</div>
+              </div>
+              <MacSelect
+                test-id="settings-ptt-release-delay"
+                aria-label="松开收尾缓冲"
+                :model-value="state.ptt.releaseDelayMs ?? 320"
+                :options="releaseDelayOptions"
+                @update:model-value="patchPtt({ releaseDelayMs: Number($event) })"
+              />
+            </div>
+
+            <div class="meso-row">
               <div class="meso-row-title">松开自动回车发送</div>
               <MacSwitch
                 test-id="settings-ptt-autosend"
                 aria-label="松开自动回车发送"
                 :model-value="state.ptt.autoSendOnRelease"
                 @update:model-value="patchPtt({ autoSendOnRelease: $event })"
+              />
+            </div>
+
+            <div v-if="state.ptt.autoSendOnRelease" class="meso-row">
+              <div>
+                <div class="meso-row-title">自动发送等待</div>
+                <div class="meso-row-sub">热键抬起后等待文字上屏再自动回车</div>
+              </div>
+              <MacSelect
+                test-id="settings-ptt-autosend-delay"
+                aria-label="自动发送等待"
+                :model-value="state.ptt.autoSendDelayMs"
+                :options="autoSendDelayOptions"
+                @update:model-value="patchPtt({ autoSendDelayMs: Number($event) })"
               />
             </div>
 
@@ -630,6 +790,20 @@ onUnmounted(() => {
                 aria-label="自动切换到豆包输入法"
                 :model-value="state.ptt.switchInputSource"
                 @update:model-value="patchPtt({ switchInputSource: $event })"
+              />
+            </div>
+
+            <div v-if="state.ptt.switchInputSource" class="meso-row">
+              <div>
+                <div class="meso-row-title">输入法切换等待</div>
+                <div class="meso-row-sub">切到豆包后短暂停顿，避免开头漏字</div>
+              </div>
+              <MacSelect
+                test-id="settings-ptt-ime-settle"
+                aria-label="输入法切换等待"
+                :model-value="state.ptt.inputSourceSettleMs ?? 35"
+                :options="imeSettleOptions"
+                @update:model-value="patchPtt({ inputSourceSettleMs: Number($event) })"
               />
             </div>
 

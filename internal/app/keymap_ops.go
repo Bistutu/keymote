@@ -73,11 +73,17 @@ func (s *StudioService) SimulateKeyHold(control int, down bool) (StudioState, er
 	return s.SimulateInput(control, gesture)
 }
 
-// UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置。
+// UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置并实时同步音频预热。
 func (s *StudioService) UpdatePTTConfig(ptt config.PTTConfig) (StudioState, error) {
+	// Step 1: 写入并持久化新 PTT 配置，重置历史预热失败标记后立即收敛预热状态。
 	if err := s.actionEngine.UpdatePTTConfig(ptt); err != nil {
 		return s.GetSnapshot(), err
 	}
+	s.mu.Lock()
+	s.audioWarmupFailed = false
+	s.mu.Unlock()
+	s.invalidateAudioInputCache()
+	s.syncAudioWarmup(s.au05Mgr.State())
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }

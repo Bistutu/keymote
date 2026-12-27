@@ -19,7 +19,7 @@ import {
   type ThemeMode,
   type TransportMode,
   type WindowStyle,
-} from "../types/studio";
+} from "../types/studio.ts";
 import {
   CONTROL_NAMES,
   GESTURE_LABELS,
@@ -30,14 +30,14 @@ import {
   normalizeProfileSlug,
   type BridgeMode,
   type StudioBridge,
-} from "./bridgeTypes";
+} from "./bridgeTypes.ts";
 import {
   BUILTIN_KEYMAP_PRESETS,
   createDefaultLayers,
   createInitialMockState,
   createPresetLayers,
-} from "./mockData";
-import { resolveLayerPreviews, resolveUsageStats } from "./studioHelpers";
+} from "./mockData.ts";
+import { resolveLayerPreviews, resolveUsageStats } from "./studioHelpers.ts";
 
 // 独立预览与测试使用的内存态 MockBridge，保持无上限单调统计与后端语义一致
 export class MockBridge implements StudioBridge {
@@ -770,9 +770,48 @@ export class MockBridge implements StudioBridge {
     return this.emit();
   }
 
-  // 更新豆包按住说话配置
+  // 更新豆包按住说话配置并保留收尾缓冲、输入法等待、预热与防抢占参数（含显式 0 / false）
   async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
-    this.state.ptt = JSON.parse(JSON.stringify(ptt)) as PTTConfig;
+    // Step 1: 深拷贝输入配置并保留未显式传入的时序、预热与防抢占字段默认值
+    const next = JSON.parse(JSON.stringify(ptt)) as PTTConfig;
+    this.state.ptt = {
+      ...next,
+      releaseDelayMs: ptt.releaseDelayMs ?? this.state.ptt.releaseDelayMs ?? 320,
+      inputSourceSettleMs: ptt.inputSourceSettleMs ?? this.state.ptt.inputSourceSettleMs ?? 35,
+      micWarmupEnabled: ptt.micWarmupEnabled ?? this.state.ptt.micWarmupEnabled ?? true,
+      autoSelectAU05Mic: ptt.autoSelectAU05Mic ?? this.state.ptt.autoSelectAU05Mic ?? false,
+    };
+    return this.emit();
+  }
+
+  // 模拟将系统默认音频输入切回 AU05 2.4GHz USB 接收器
+  async selectAU05AudioInput(): Promise<StudioState> {
+    // Step 1: 基于现有状态或健康默认值将 AU05 设为默认 USB 输入设备
+    const cur = this.state.audioInput ?? {
+      hasInput: true,
+      defaultName: "AU05",
+      defaultTransport: "usb",
+      au05Detected: true,
+      au05IsDefault: true,
+      au05DeviceName: "AU05",
+      warmupActive: false,
+    };
+    const au05Name = cur.au05DeviceName || "AU05";
+    this.state.audioInput = {
+      ...cur,
+      hasInput: true,
+      au05Detected: true,
+      au05IsDefault: true,
+      au05DeviceName: au05Name,
+      defaultName: au05Name,
+      defaultTransport: "usb",
+    };
+    return this.emit();
+  }
+
+  // 测试辅助：直接覆盖模拟系统的音频输入状态快照
+  setMockAudioInput(status: StudioState["audioInput"]): StudioState {
+    this.state.audioInput = status ? { ...status } : undefined;
     return this.emit();
   }
 

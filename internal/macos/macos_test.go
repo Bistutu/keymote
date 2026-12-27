@@ -509,3 +509,200 @@ func TestRound2CBlockedURLSchemesAndTrailingSpace(t *testing.T) {
 		t.Fatalf("ParseShortcut([\"cmd+ \"]) = %+v, want space+cmd(left)", sc)
 	}
 }
+
+func TestSelectInputSourceIfNeededAndAudioInspection(t *testing.T) {
+	ctx := context.Background()
+	mock := NewMockExecutor()
+
+	// Compile-time interface assertions.
+	var _ InputSourceChangeDetector = mock
+	var _ AudioInputInspector = mock
+
+	// Empty sourceID fails with ErrInputSourceNotFound.
+	if changed, err := mock.SelectInputSourceIfNeeded(ctx, "  "); !errors.Is(err, ErrInputSourceNotFound) || changed {
+		t.Fatalf("empty sourceID = (%v, %v), want (false, ErrInputSourceNotFound)", changed, err)
+	}
+
+	// First switch from empty current input source reports changed=true.
+	changed, err := mock.SelectInputSourceIfNeeded(ctx, "com.bytedance.inputmethod.doubaoime")
+	if err != nil || !changed {
+		t.Fatalf("initial switch = (%v, %v), want (true, nil)", changed, err)
+	}
+
+	// Exact match (case-insensitive) reports changed=false without changing CurrentInputSource.
+	changed, err = mock.SelectInputSourceIfNeeded(ctx, "COM.BYTEDANCE.INPUTMETHOD.DOUBAOIME")
+	if err != nil || changed {
+		t.Fatalf("exact match = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Child submode prefix match reports changed=false.
+	mock.CurrentInputSource = "com.bytedance.inputmethod.doubaoime.pinyin"
+	changed, err = mock.SelectInputSourceIfNeeded(ctx, "com.bytedance.inputmethod.doubaoime")
+	if err != nil || changed {
+		t.Fatalf("prefix match = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Non-dot sibling prefix must still switch.
+	mock.CurrentInputSource = "com.bytedance.inputmethod.doubaoime2"
+	changed, err = mock.SelectInputSourceIfNeeded(ctx, "com.bytedance.inputmethod.doubaoime")
+	if err != nil || !changed {
+		t.Fatalf("non-dot sibling switch = (%v, %v), want (true, nil)", changed, err)
+	}
+
+	// Default MockExecutor.InspectAudioInputs returns a single USB mic copy.
+	defAudio := mock.InspectAudioInputs()
+	if !defAudio.HasInput || defAudio.DefaultDevice == nil || defAudio.DefaultDevice.Transport != "usb" || !defAudio.DefaultDevice.IsDefault || len(defAudio.Devices) != 1 {
+		t.Fatalf("unexpected default mock audio summary: %+v", defAudio)
+	}
+
+	// Custom empty summary (headless Mac mini).
+	mock.AudioInputs = &AudioInputSummary{}
+	emptyAudio := mock.InspectAudioInputs()
+	if emptyAudio.HasInput || emptyAudio.DefaultDevice != nil || len(emptyAudio.Devices) != 0 {
+		t.Fatalf("unexpected empty mock audio summary: %+v", emptyAudio)
+	}
+
+	// Custom Bluetooth mic summary returns safe copy.
+	btDev := AudioInputDevice{Name: "AirPods Pro", Transport: "bluetooth", IsDefault: true}
+	mock.AudioInputs = &AudioInputSummary{
+		HasInput:      true,
+		DefaultDevice: &btDev,
+		Devices:       []AudioInputDevice{btDev},
+	}
+	btAudio := mock.InspectAudioInputs()
+	if !btAudio.HasInput || btAudio.DefaultDevice == nil || btAudio.DefaultDevice.Name != "AirPods Pro" || btAudio.DefaultDevice.Transport != "bluetooth" {
+		t.Fatalf("unexpected BT mock audio summary: %+v", btAudio)
+	}
+	btAudio.DefaultDevice.Name = "mutated"
+	btAudio.Devices[0].Name = "mutated"
+	if mock.AudioInputs.DefaultDevice.Name != "AirPods Pro" || mock.AudioInputs.Devices[0].Name != "AirPods Pro" {
+		t.Fatal("InspectAudioInputs did not return an isolated copy")
+	}
+
+	// On darwin, verify real pure-Go CoreAudio inspection never panics (including on headless Mac mini).
+	if runtime.GOOS == "darwin" {
+		inspector, ok := NewExecutor().(AudioInputInspector)
+		if !ok {
+			t.Fatal("DarwinExecutor must implement AudioInputInspector")
+		}
+		summary := inspector.InspectAudioInputs()
+		t.Logf("CoreAudio InspectAudioInputs: %+v", summary)
+	}
+}
+
+func TestAudioTransportMappingAU05DetectionAndWarmupMock(t *testing.T) {
+	// Verify CoreAudio transport type mapping (including Apple's real 'virt' and legacy 'vrtl').
+	cases := []struct {
+		code uint32
+		want string
+	}{
+		{fourCC('v', 'i', 'r', 't'), "virtual"},
+		{fourCC('v', 'r', 't', 'l'), "virtual"},
+		{fourCC('u', 's', 'b', ' '), "usb"},
+		{fourCC('b', 'l', 'u', 'e'), "bluetooth"},
+		{fourCC('b', 'l', 'e', 'a'), "bluetooth"},
+		{fourCC('b', 'l', 't', 'b'), "bluetooth"},
+		{fourCC('b', 'l', 'e', ' '), "bluetooth"},
+		{fourCC('b', 'l', 't', 'n'), "builtin"},
+		{fourCC('g', 'r', 'u', 'p'), "other"},
+		{fourCC('?', '?', '?', '?'), "other"},
+	}
+	for _, tc := range cases {
+		if got := mapAudioTransportType(tc.code); got != tc.want {
+			t.Errorf("mapAudioTransportType(0x%08x) = %q, want %q", tc.code, got, tc.want)
+		}
+	}
+
+	// Verify IsAU05AudioInput matches only USB devices named AU05 or Ulanzi.
+	if !IsAU05AudioInput(AudioInputDevice{Name: "AU05", Transport: "usb"}) {
+		t.Error("expected AU05 usb device matched")
+	}
+	if !IsAU05AudioInput(AudioInputDevice{Name: "Ulanzi Vibe Key Mic", Transport: "usb"}) {
+		t.Error("expected Ulanzi usb device matched")
+	}
+	if IsAU05AudioInput(AudioInputDevice{Name: "AU05", Transport: "bluetooth"}) {
+		t.Error("did not expect bluetooth AU05 matched")
+	}
+	if IsAU05AudioInput(AudioInputDevice{Name: "Blue Yeti", Transport: "usb"}) {
+		t.Error("did not expect unrelated usb mic matched")
+	}
+
+	// Verify MockExecutor implements AudioInputWarmer idempotently with error handling.
+	mock := NewMockExecutor()
+	var _ AudioInputWarmer = mock
+	if mock.IsAU05AudioWarmupActive() {
+		t.Fatal("expected warmup initially inactive")
+	}
+	active, err := mock.StartAU05AudioWarmup()
+	if err != nil || !active || !mock.IsAU05AudioWarmupActive() {
+		t.Fatalf("first StartAU05AudioWarmup = (%v, %v), active=%v", active, err, mock.IsAU05AudioWarmupActive())
+	}
+	active, err = mock.StartAU05AudioWarmup()
+	if err != nil || !active {
+		t.Fatalf("idempotent StartAU05AudioWarmup = (%v, %v)", active, err)
+	}
+	if starts, stops := mock.WarmupCounts(); starts != 1 || stops != 0 {
+		t.Fatalf("after duplicate start counts = (%d, %d), want (1, 0)", starts, stops)
+	}
+	mock.StopAU05AudioWarmup()
+	mock.StopAU05AudioWarmup()
+	if mock.IsAU05AudioWarmupActive() {
+		t.Fatal("expected warmup inactive after stop")
+	}
+	if starts, stops := mock.WarmupCounts(); starts != 1 || stops != 1 {
+		t.Fatalf("after duplicate stop counts = (%d, %d), want (1, 1)", starts, stops)
+	}
+
+	wantErr := errors.New("audio device busy")
+	mock.SetWarmupErr(wantErr)
+	if active, err := mock.StartAU05AudioWarmup(); !errors.Is(err, wantErr) || active || mock.IsAU05AudioWarmupActive() {
+		t.Fatalf("error StartAU05AudioWarmup = (%v, %v), active=%v", active, err, mock.IsAU05AudioWarmupActive())
+	}
+}
+
+func TestMockExecutorSetDefaultAudioInputToAU05(t *testing.T) {
+	mock := NewMockExecutor()
+	var _ AudioInputSelector = mock
+
+	// Nil AudioInputs uses default mock USB mic (not named AU05) -> ErrAudioInputNotFound.
+	if name, err := mock.SetDefaultAudioInputToAU05(); !errors.Is(err, ErrAudioInputNotFound) || name != "" {
+		t.Fatalf("nil AudioInputs = (%q, %v), want (\"\", ErrAudioInputNotFound)", name, err)
+	}
+
+	// Device list without AU05 -> ErrAudioInputNotFound.
+	virtualDev := AudioInputDevice{Name: "UU远程虚拟音频设备", Transport: "virtual", IsDefault: true}
+	mock.AudioInputs = &AudioInputSummary{
+		HasInput:      true,
+		DefaultDevice: &virtualDev,
+		Devices:       []AudioInputDevice{virtualDev},
+	}
+	if name, err := mock.SetDefaultAudioInputToAU05(); !errors.Is(err, ErrAudioInputNotFound) || name != "" {
+		t.Fatalf("no AU05 device = (%q, %v), want (\"\", ErrAudioInputNotFound)", name, err)
+	}
+
+	// Switching flips IsDefault from virtual device to AU05 and updates DefaultDevice.
+	au05Dev := AudioInputDevice{Name: "AU05", Transport: "usb", IsDefault: false}
+	mock.AudioInputs = &AudioInputSummary{
+		HasInput:      true,
+		DefaultDevice: &virtualDev,
+		Devices:       []AudioInputDevice{virtualDev, au05Dev},
+	}
+	name, err := mock.SetDefaultAudioInputToAU05()
+	if err != nil || name != "AU05" {
+		t.Fatalf("SetDefaultAudioInputToAU05 = (%q, %v), want (\"AU05\", nil)", name, err)
+	}
+	summary := mock.InspectAudioInputs()
+	if summary.DefaultDevice == nil || summary.DefaultDevice.Name != "AU05" || !summary.DefaultDevice.IsDefault {
+		t.Fatalf("unexpected DefaultDevice after switch: %+v", summary.DefaultDevice)
+	}
+	if summary.Devices[0].IsDefault || !summary.Devices[1].IsDefault {
+		t.Fatalf("unexpected IsDefault flags after switch: %+v", summary.Devices)
+	}
+
+	// Injected SelectAudioErr propagates cleanly.
+	wantErr := errors.New("hal write denied")
+	mock.SetSelectAudioErr(wantErr)
+	if name, err := mock.SetDefaultAudioInputToAU05(); !errors.Is(err, wantErr) || name != "" {
+		t.Fatalf("injected error = (%q, %v), want (\"\", %v)", name, err, wantErr)
+	}
+}

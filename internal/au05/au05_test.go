@@ -1188,3 +1188,58 @@ func TestMaxDoublePressWindowAlignedWithConfig(t *testing.T) {
 		t.Fatalf("SetDoublePressWindow(600ms) = %v, want 500ms", got)
 	}
 }
+
+// TestManagerOnRecognizedInputDispatchesInputBeforeState 验证 GestureDown 与 GestureUp 边沿均优先通知 inputSubs，再更新并广播 stateSubs。
+func TestManagerOnRecognizedInputDispatchesInputBeforeState(t *testing.T) {
+	// Step 1: 构造 Manager 并注册记录调用顺序的输入与状态订阅者。
+	mgr := NewManager(ManagerOptions{InitialMode: ModeVirtual})
+	var (
+		mu       sync.Mutex
+		seq      []string
+		lastDown []ControlID
+		lastUp   []ControlID
+	)
+	unsubInput := mgr.SubscribeInput(func(ev InputEvent) {
+		mu.Lock()
+		seq = append(seq, "input:"+string(ev.Gesture))
+		mu.Unlock()
+	})
+	defer unsubInput()
+	unsubState := mgr.SubscribeState(func(st DeviceState) {
+		mu.Lock()
+		seq = append(seq, "state")
+		if len(st.PressedControls) > 0 {
+			lastDown = append([]ControlID(nil), st.PressedControls...)
+		} else {
+			lastUp = []ControlID{}
+		}
+		mu.Unlock()
+	})
+	defer unsubState()
+
+	// Step 2: 同步驱动按下与抬起事件，校验事件与状态回调严格按输入优先顺序触发。
+	mgr.recognizer.HandleRaw(ControlKey1, true, 0x70, false)
+	mgr.recognizer.HandleRaw(ControlKey1, false, 0x70, false)
+
+	mu.Lock()
+	got := append([]string(nil), seq...)
+	downCopy := append([]ControlID(nil), lastDown...)
+	upCopy := lastUp
+	mu.Unlock()
+
+	want := []string{"input:down", "state", "input:up", "state", "input:short_press"}
+	if len(got) != len(want) {
+		t.Fatalf("callback order len = %d (%v), want %v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("callback order[%d] = %q (%v), want %q (%v)", i, got[i], got, want[i], want)
+		}
+	}
+	if len(downCopy) != 1 || downCopy[0] != ControlKey1 {
+		t.Fatalf("expected PressedControls=[%s] on down state emit, got %v", ControlKey1, downCopy)
+	}
+	if upCopy == nil || len(upCopy) != 0 {
+		t.Fatalf("expected empty PressedControls on up state emit, got %v", upCopy)
+	}
+}

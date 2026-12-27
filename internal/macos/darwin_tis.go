@@ -184,29 +184,55 @@ func collectTISMatches(list uintptr, wantLower string) []tisCandidate {
 	return append(exact, children...)
 }
 
-// SelectInputSource 切换 macOS 当前激活输入源，支持精确匹配及其所有可选子模式（如豆包 .pinyin）。
-func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string) error {
+// isCurrentTISSourceMatch 检查当前激活的输入源是否已与目标 ID 精确匹配或子模式前缀匹配。
+func isCurrentTISSourceMatch(wantLower string) bool {
+	// Step 1: 读取当前键盘输入源引用并校验其 ID 属性是否匹配目标。
+	if darwinLib.tisCopyCurrentKeyboardInputSource == nil {
+		return false
+	}
+	cur := darwinLib.tisCopyCurrentKeyboardInputSource()
+	if cur == 0 {
+		return false
+	}
+	defer darwinLib.cfRelease(cur)
+
+	idRef := darwinLib.tisGetInputSourceProperty(cur, darwinLib.kTISPropertyInputSourceID)
+	idStr, ok := darwinLib.goStr(idRef)
+	if !ok || idStr == "" {
+		return false
+	}
+	lower := strings.ToLower(idStr)
+	return lower == wantLower || strings.HasPrefix(lower, wantLower+".")
+}
+
+// SelectInputSourceIfNeeded 在当前输入源尚未匹配时切换至目标输入源，并返回是否实际发生了切换。
+func (e *DarwinExecutor) SelectInputSourceIfNeeded(ctx context.Context, sourceID string) (bool, error) {
 	// Step 1: 校验参数、上下文状态以及 Carbon TIS API 可用性。
 	want := strings.TrimSpace(sourceID)
 	if want == "" {
-		return ErrInputSourceNotFound
+		return false, ErrInputSourceNotFound
 	}
 	if err := darwinLib.load(); err != nil {
-		return err
+		return false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if darwinLib.tisCreateInputSourceList == nil || darwinLib.kTISPropertyInputSourceID == 0 {
-		return errors.New("Carbon TIS APIs unavailable")
+		return false, errors.New("Carbon TIS APIs unavailable")
 	}
 
-	// Step 2: 在 TIS 主线程保护下查找候选输入源并依次尝试切换。
+	// Step 2: 优先走当前输入源零切换快速路径，否则枚举候选并执行切换。
 	subCtx, cancel := context.WithTimeout(ctx, tisDispatchTimeout)
 	defer cancel()
 
+	wantLower := strings.ToLower(want)
+	var changed bool
 	var selectErr error
 	if err := runWithTISLock(subCtx, func() {
+		if isCurrentTISSourceMatch(wantLower) {
+			return
+		}
 		list := darwinLib.tisCreateInputSourceList(0, 0)
 		if list == 0 {
 			selectErr = fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
@@ -214,7 +240,7 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 		}
 		defer darwinLib.cfRelease(list)
 
-		candidates := collectTISMatches(list, strings.ToLower(want))
+		candidates := collectTISMatches(list, wantLower)
 		if len(candidates) == 0 {
 			selectErr = fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
 			return
@@ -224,6 +250,7 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 		for _, c := range candidates {
 			status := darwinLib.tisSelectInputSource(c.src)
 			if status == 0 {
+				changed = true
 				return
 			}
 			lastStatus = status
@@ -231,7 +258,16 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 		}
 		selectErr = fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", lastID, lastStatus)
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return selectErr
+	if selectErr != nil {
+		return false, selectErr
+	}
+	return changed, nil
+}
+
+// SelectInputSource 切换 macOS 当前激活输入源，支持精确匹配及其所有可选子模式（如豆包 .pinyin）。
+func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string) error {
+	_, err := e.SelectInputSourceIfNeeded(ctx, sourceID)
+	return err
 }

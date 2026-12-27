@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { MockBridge } from "../src/lib/mockBridge.ts";
 import { BUILTIN_KEYMAP_PRESETS, createDefaultLayers, createInitialMockState, createPresetLayers } from "../src/lib/mockData.ts";
 import {
   buildSmartScenarios,
@@ -32,6 +33,10 @@ const defaultPTT: PTTConfig = {
   autoFocusInput: true,
   autoSendOnRelease: false,
   autoSendDelayMs: 260,
+  releaseDelayMs: 320,
+  inputSourceSettleMs: 35,
+  micWarmupEnabled: true,
+  autoSelectAU05Mic: false,
   switchInputSource: false,
   inputSourceId: "com.bytedance.inputmethod.doubaoime",
   maxHoldSec: 60,
@@ -565,5 +570,96 @@ describe("studioHelpers", () => {
       assert.ok(getPresetShortName(preset).length > 0 && getPresetShortName(preset).length <= 8);
       assert.ok(getPresetTagline(preset).length > 0);
     }
+  });
+
+  it("exposes PTT timing defaults and preserves explicit zero via MockBridge.updatePTTConfig", async () => {
+    const initial = createInitialMockState();
+    assert.equal(initial.ptt.releaseDelayMs, 320);
+    assert.equal(initial.ptt.inputSourceSettleMs, 35);
+    assert.equal(initial.ptt.autoSendDelayMs, 260);
+    assert.equal(initial.ptt.micWarmupEnabled, true);
+    assert.equal(initial.ptt.autoSelectAU05Mic, false);
+
+    const bridge = new MockBridge();
+    const first = await bridge.getState();
+    assert.equal(first.ptt.releaseDelayMs, 320);
+    assert.equal(first.ptt.inputSourceSettleMs, 35);
+    assert.equal(first.ptt.micWarmupEnabled, true);
+    assert.equal(first.ptt.autoSelectAU05Mic, false);
+
+    const updated = await bridge.updatePTTConfig({
+      ...first.ptt,
+      releaseDelayMs: 650,
+      autoSendDelayMs: 450,
+      inputSourceSettleMs: 80,
+      micWarmupEnabled: false,
+      autoSelectAU05Mic: true,
+    });
+    assert.equal(updated.ptt.releaseDelayMs, 650);
+    assert.equal(updated.ptt.autoSendDelayMs, 450);
+    assert.equal(updated.ptt.inputSourceSettleMs, 80);
+    assert.equal(updated.ptt.micWarmupEnabled, false);
+    assert.equal(updated.ptt.autoSelectAU05Mic, true);
+
+    const zeroed = await bridge.updatePTTConfig({
+      ...updated.ptt,
+      releaseDelayMs: 0,
+      inputSourceSettleMs: 0,
+    });
+    assert.equal(zeroed.ptt.releaseDelayMs, 0);
+    assert.equal(zeroed.ptt.inputSourceSettleMs, 0);
+    assert.equal(zeroed.ptt.micWarmupEnabled, false);
+    assert.equal(zeroed.ptt.autoSelectAU05Mic, true);
+
+    const reloaded = await bridge.getState();
+    assert.equal(reloaded.ptt.releaseDelayMs, 0);
+    assert.equal(reloaded.ptt.inputSourceSettleMs, 0);
+    assert.equal(reloaded.ptt.micWarmupEnabled, false);
+    assert.equal(reloaded.ptt.autoSelectAU05Mic, true);
+
+    const { releaseDelayMs: _r, inputSourceSettleMs: _s, micWarmupEnabled: _m, autoSelectAU05Mic: _a, ...legacyPtt } = reloaded.ptt;
+    const preserved = await bridge.updatePTTConfig({ ...legacyPtt, autoSendDelayMs: 700 } as PTTConfig);
+    assert.equal(preserved.ptt.releaseDelayMs, 0);
+    assert.equal(preserved.ptt.inputSourceSettleMs, 0);
+    assert.equal(preserved.ptt.micWarmupEnabled, false);
+    assert.equal(preserved.ptt.autoSelectAU05Mic, true);
+    assert.equal(preserved.ptt.autoSendDelayMs, 700);
+  });
+
+  it("initializes healthy AU05 audioInput and restores hijacked default via MockBridge.selectAU05AudioInput", async () => {
+    const bridge = new MockBridge();
+    const initial = await bridge.getState();
+    assert.deepEqual(initial.audioInput, {
+      hasInput: true,
+      defaultName: "AU05",
+      defaultTransport: "usb",
+      au05Detected: true,
+      au05IsDefault: true,
+      au05DeviceName: "AU05",
+      warmupActive: false,
+    });
+
+    const hijacked = bridge.setMockAudioInput({
+      hasInput: true,
+      defaultName: "UU远程虚拟音频设备",
+      defaultTransport: "virtual",
+      au05Detected: true,
+      au05IsDefault: false,
+      au05DeviceName: "AU05",
+      warmupActive: true,
+    });
+    assert.equal(hijacked.audioInput?.au05IsDefault, false);
+    assert.equal(hijacked.audioInput?.defaultName, "UU远程虚拟音频设备");
+
+    const restored = await bridge.selectAU05AudioInput();
+    assert.deepEqual(restored.audioInput, {
+      hasInput: true,
+      defaultName: "AU05",
+      defaultTransport: "usb",
+      au05Detected: true,
+      au05IsDefault: true,
+      au05DeviceName: "AU05",
+      warmupActive: true,
+    });
   });
 });

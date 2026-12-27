@@ -19,6 +19,7 @@ var (
 	ErrInputSourceNotFound   = errors.New("macOS input source not found")
 	ErrActivateTimeout       = errors.New("timed out waiting for target app to become frontmost")
 	ErrBlockedURLScheme      = errors.New("blocked URL scheme")
+	ErrAudioInputNotFound    = errors.New("AU05 USB audio input device not found")
 )
 
 var blockedOpenURLSchemes = map[string]bool{
@@ -212,6 +213,91 @@ type Executor interface {
 	FocusInputBox(ctx context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error)
 	SelectInputSource(ctx context.Context, sourceID string) error
 	ListInputSourceIDs() []string
+}
+
+// InputSourceChangeDetector 表示支持检测是否需要切换输入源的扩展执行器接口。
+type InputSourceChangeDetector interface {
+	SelectInputSourceIfNeeded(ctx context.Context, sourceID string) (changed bool, err error)
+}
+
+// AudioInputDevice 描述一个可用的 macOS 音频输入设备。
+type AudioInputDevice struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"` // "bluetooth" | "usb" | "builtin" | "virtual" | "other"
+	IsDefault bool   `json:"isDefault"`
+}
+
+// AudioInputSummary 汇总系统音频输入设备及默认麦克风状态。
+type AudioInputSummary struct {
+	HasInput      bool               `json:"hasInput"`
+	DefaultDevice *AudioInputDevice  `json:"defaultDevice,omitempty"`
+	Devices       []AudioInputDevice `json:"devices,omitempty"`
+}
+
+// AudioInputInspector 表示支持只读检测音频输入设备的扩展执行器接口。
+type AudioInputInspector interface {
+	InspectAudioInputs() AudioInputSummary
+}
+
+// AudioInputWarmer 表示支持对 AU05 2.4GHz USB 接收器音频通道执行无录音预热的扩展执行器接口。
+type AudioInputWarmer interface {
+	StartAU05AudioWarmup() (active bool, err error)
+	StopAU05AudioWarmup()
+	IsAU05AudioWarmupActive() bool
+}
+
+// AudioInputSelector 表示支持将系统默认音频输入设备切换为 AU05 接收器的扩展执行器接口。
+type AudioInputSelector interface {
+	SetDefaultAudioInputToAU05() (deviceName string, err error)
+}
+
+// fourCC 将四个 ASCII 字符编码为 CoreAudio 大端序属性或传输类型标识符。
+func fourCC(a, b, c, d byte) uint32 {
+	return uint32(a)<<24 | uint32(b)<<16 | uint32(c)<<8 | uint32(d)
+}
+
+var (
+	kAudioDeviceTransportTypeBuiltIn        = fourCC('b', 'l', 't', 'n')
+	kAudioDeviceTransportTypeUSB            = fourCC('u', 's', 'b', ' ')
+	kAudioDeviceTransportTypeBluetooth      = fourCC('b', 'l', 'u', 'e')
+	kAudioDeviceTransportTypeBluetoothLE    = fourCC('b', 'l', 'e', 'a')
+	kAudioDeviceTransportTypeBluetoothAlt   = fourCC('b', 'l', 't', 'b')
+	kAudioDeviceTransportTypeBluetoothSpace = fourCC('b', 'l', 'e', ' ')
+	kAudioDeviceTransportTypeVirtual        = fourCC('v', 'i', 'r', 't')
+	kAudioDeviceTransportTypeVirtualLegacy  = fourCC('v', 'r', 't', 'l')
+	kAudioDeviceTransportTypeAggregate      = fourCC('g', 'r', 'u', 'p')
+)
+
+// mapAudioTransportType 将 CoreAudio 传输类型四字符码映射为统一的语义字符串。
+func mapAudioTransportType(code uint32) string {
+	// Step 1: 按蓝牙、USB、内置、虚拟与聚合设备分类，未知类型回退为 other。
+	switch code {
+	case kAudioDeviceTransportTypeBluetooth,
+		kAudioDeviceTransportTypeBluetoothLE,
+		kAudioDeviceTransportTypeBluetoothAlt,
+		kAudioDeviceTransportTypeBluetoothSpace:
+		return "bluetooth"
+	case kAudioDeviceTransportTypeUSB:
+		return "usb"
+	case kAudioDeviceTransportTypeBuiltIn:
+		return "builtin"
+	case kAudioDeviceTransportTypeVirtual,
+		kAudioDeviceTransportTypeVirtualLegacy:
+		return "virtual"
+	case kAudioDeviceTransportTypeAggregate:
+		return "other"
+	default:
+		return "other"
+	}
+}
+
+// IsAU05AudioInput 判断音频输入设备是否为 Ulanzi AU05 2.4GHz USB 接收器麦克风。
+func IsAU05AudioInput(dev AudioInputDevice) bool {
+	if dev.Transport != "usb" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(dev.Name))
+	return strings.Contains(lower, "au05") || strings.Contains(lower, "ulanzi")
 }
 
 // Shortcut is a normalized macOS virtual keycode + modifier flag combination.
@@ -612,16 +698,23 @@ type RecordedCall struct {
 
 // MockExecutor is a thread-safe test double for Executor.
 type MockExecutor struct {
-	mu                sync.Mutex
-	Permissions       PermissionStatus
-	Frontmost         FrontmostApp
-	Running           map[string]bool
-	InputSources      []string
-	AppleScriptResult string
-	FocusResult       FocusInputResult
-	FocusResultSet    bool
-	Errors            map[string]error
-	Calls             []RecordedCall
+	mu                 sync.Mutex
+	Permissions        PermissionStatus
+	Frontmost          FrontmostApp
+	Running            map[string]bool
+	InputSources       []string
+	CurrentInputSource string
+	AudioInputs        *AudioInputSummary
+	WarmupErr          error
+	SelectAudioErr     error
+	warmupActive       bool
+	warmupStarts       int
+	warmupStops        int
+	AppleScriptResult  string
+	FocusResult        FocusInputResult
+	FocusResultSet     bool
+	Errors             map[string]error
+	Calls              []RecordedCall
 }
 
 // NewMockExecutor 创建默认已授予辅助功能与输入监控权限的线程安全测试替身。
@@ -903,12 +996,161 @@ func (m *MockExecutor) FocusInputBox(_ context.Context, bundleID string, fallbac
 	return FocusInputResult{Focused: true, Method: "ax_focused", Detail: bundleID}, nil
 }
 
-// SelectInputSource 校验输入源 ID 非空并记录模拟切换调用。
-func (m *MockExecutor) SelectInputSource(_ context.Context, sourceID string) error {
-	if strings.TrimSpace(sourceID) == "" {
-		return ErrInputSourceNotFound
+// SelectInputSourceIfNeeded 在模拟当前输入源尚未匹配目标时更新并记录切换调用。
+func (m *MockExecutor) SelectInputSourceIfNeeded(_ context.Context, sourceID string) (bool, error) {
+	// Step 1: 校验目标输入源非空并记录调用（保留 SelectInputSource 名称兼容既有测试）。
+	want := strings.TrimSpace(sourceID)
+	if want == "" {
+		return false, ErrInputSourceNotFound
 	}
-	return m.record("SelectInputSource", sourceID)
+	if err := m.record("SelectInputSource", sourceID); err != nil {
+		return false, err
+	}
+
+	// Step 2: 大小写不敏感比对精确或子模式前缀，已激活时零切换返回 false。
+	wantLower := strings.ToLower(want)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	curLower := strings.ToLower(strings.TrimSpace(m.CurrentInputSource))
+	if curLower != "" && (curLower == wantLower || strings.HasPrefix(curLower, wantLower+".")) {
+		return false, nil
+	}
+	m.CurrentInputSource = want
+	return true, nil
+}
+
+// SelectInputSource 校验输入源 ID 非空并委托 SelectInputSourceIfNeeded 记录模拟切换调用。
+func (m *MockExecutor) SelectInputSource(ctx context.Context, sourceID string) error {
+	_, err := m.SelectInputSourceIfNeeded(ctx, sourceID)
+	return err
+}
+
+// cloneAudioInputSummary 返回 AudioInputSummary 的深拷贝，防止调用方并发篡改测试替身状态。
+func cloneAudioInputSummary(src AudioInputSummary) AudioInputSummary {
+	// Step 1: 复制基础字段并独立克隆默认设备指针与设备列表切片。
+	out := AudioInputSummary{HasInput: src.HasInput}
+	if src.DefaultDevice != nil {
+		d := *src.DefaultDevice
+		out.DefaultDevice = &d
+	}
+	if len(src.Devices) > 0 {
+		out.Devices = make([]AudioInputDevice, len(src.Devices))
+		copy(out.Devices, src.Devices)
+	}
+	return out
+}
+
+// InspectAudioInputs 返回模拟的系统音频输入设备汇总（未设置时默认返回单个 USB 麦克风）。
+func (m *MockExecutor) InspectAudioInputs() AudioInputSummary {
+	// Step 1: 记录调用并按需返回默认模拟设备或自定义汇总的安全拷贝。
+	_ = m.record("InspectAudioInputs")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.AudioInputs == nil {
+		dev := AudioInputDevice{
+			Name:      "Mock USB Microphone",
+			Transport: "usb",
+			IsDefault: true,
+		}
+		return AudioInputSummary{
+			HasInput:      true,
+			DefaultDevice: &dev,
+			Devices:       []AudioInputDevice{dev},
+		}
+	}
+	return cloneAudioInputSummary(*m.AudioInputs)
+}
+
+// SetWarmupErr 在互斥锁下注入 StartAU05AudioWarmup 的模拟错误，供并发测试安全调用。
+func (m *MockExecutor) SetWarmupErr(err error) {
+	m.mu.Lock()
+	m.WarmupErr = err
+	m.mu.Unlock()
+}
+
+// WarmupCounts 返回模拟音频预热的累计启动与停止次数。
+func (m *MockExecutor) WarmupCounts() (starts, stops int) {
+	m.mu.Lock()
+	starts = m.warmupStarts
+	stops = m.warmupStops
+	m.mu.Unlock()
+	return starts, stops
+}
+
+// StartAU05AudioWarmup 模拟幂等启动 AU05 USB 接收器无录音音频通道预热。
+func (m *MockExecutor) StartAU05AudioWarmup() (bool, error) {
+	// Step 1: 记录调用并在锁内检查注入错误与当前激活状态。
+	_ = m.record("StartAU05AudioWarmup")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.WarmupErr != nil {
+		return false, m.WarmupErr
+	}
+	if m.warmupActive {
+		return true, nil
+	}
+	m.warmupActive = true
+	m.warmupStarts++
+	return true, nil
+}
+
+// StopAU05AudioWarmup 模拟幂等停止 AU05 USB 接收器音频通道预热。
+func (m *MockExecutor) StopAU05AudioWarmup() {
+	// Step 1: 记录调用，仅在当前处于激活态时释放并累加停止计数。
+	_ = m.record("StopAU05AudioWarmup")
+	m.mu.Lock()
+	if m.warmupActive {
+		m.warmupActive = false
+		m.warmupStops++
+	}
+	m.mu.Unlock()
+}
+
+// IsAU05AudioWarmupActive 返回模拟的 AU05 USB 接收器音频预热激活状态。
+func (m *MockExecutor) IsAU05AudioWarmupActive() bool {
+	m.mu.Lock()
+	active := m.warmupActive
+	m.mu.Unlock()
+	return active
+}
+
+// SetSelectAudioErr 在互斥锁下注入 SetDefaultAudioInputToAU05 的模拟错误。
+func (m *MockExecutor) SetSelectAudioErr(err error) {
+	m.mu.Lock()
+	m.SelectAudioErr = err
+	m.mu.Unlock()
+}
+
+// SetDefaultAudioInputToAU05 模拟将系统默认音频输入设备切换为 AU05 USB 接收器（默认模拟设备名非 AU05 时返回未找到）。
+func (m *MockExecutor) SetDefaultAudioInputToAU05() (string, error) {
+	// Step 1: 记录调用并在锁内检查注入错误与当前模拟音频设备列表。
+	_ = m.record("SetDefaultAudioInputToAU05")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.SelectAudioErr != nil {
+		return "", m.SelectAudioErr
+	}
+	if m.AudioInputs == nil {
+		return "", ErrAudioInputNotFound
+	}
+
+	// Step 2: 查找首个 AU05 USB 输入设备，找到后翻转 IsDefault 标志并更新 DefaultDevice。
+	matchedIdx := -1
+	for i, dev := range m.AudioInputs.Devices {
+		if IsAU05AudioInput(dev) {
+			matchedIdx = i
+			break
+		}
+	}
+	if matchedIdx < 0 {
+		return "", ErrAudioInputNotFound
+	}
+	for i := range m.AudioInputs.Devices {
+		m.AudioInputs.Devices[i].IsDefault = (i == matchedIdx)
+	}
+	matched := m.AudioInputs.Devices[matchedIdx]
+	m.AudioInputs.DefaultDevice = &matched
+	return matched.Name, nil
 }
 
 // ListInputSourceIDs 返回模拟已启用输入源 ID 列表的拷贝。

@@ -266,11 +266,17 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	if e.isFocusedElementEditable(axApp) {
 		return FocusInputResult{Focused: true, Method: "already_focused", Detail: front.BundleID}, nil
 	}
+	if ctx.Err() != nil {
+		return FocusInputResult{Focused: false, Method: "fallback", Detail: "canceled"}, nil
+	}
 	if res, ok := e.tryFocusInputTier1Shortcut(ctx, axApp, fallbackShortcut); ok {
 		return res, nil
 	}
 
 	// Step 3: 回退至 Tier 2（开启 Electron AXManualAccessibility + 缓存点击或有界 BFS 查找）。
+	if ctx.Err() != nil {
+		return FocusInputResult{Focused: false, Method: "fallback", Detail: "canceled"}, nil
+	}
 	return e.focusInputTier2AX(ctx, front, axApp), nil
 }
 
@@ -296,7 +302,10 @@ func (e *DarwinExecutor) tryFocusInputTier1Shortcut(ctx context.Context, axApp u
 
 // focusInputTier2AX 在 Tier 2 中开启 Electron 辅助树，优先复用缓存输入框坐标，未命中时执行有界 BFS 定位。
 func (e *DarwinExecutor) focusInputTier2AX(ctx context.Context, front FrontmostApp, axApp uintptr) FocusInputResult {
-	// Step 1: 确保应用句柄有效并为 Electron 应用按需开启 AXManualAccessibility。
+	// Step 1: 确保应用句柄有效、上下文未取消并为 Electron 应用按需开启 AXManualAccessibility。
+	if ctx.Err() != nil {
+		return FocusInputResult{Focused: false, Method: "fallback", Detail: "canceled"}
+	}
 	if axApp == 0 {
 		return FocusInputResult{Focused: false, Method: "fallback", Detail: "no frontmost PID"}
 	}
@@ -479,6 +488,9 @@ func findBottomMostComposer(ctx context.Context, root uintptr, winPt cgPoint, wi
 		}
 		if item.depth >= axWalkMaxDepth {
 			continue
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			break
 		}
 		children, ok := darwinLib.axCopyAttr(item.elem, "AXChildren")
 		if !ok {

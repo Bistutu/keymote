@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"keymote/internal/au05"
 	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 // SetTransportMode 在自动识别（auto）、仅实体硬件（hardware）与虚拟模拟器（virtual）间切换。
@@ -18,22 +20,28 @@ func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
 		return s.GetSnapshot(), err
 	}
 
-	// Step 2: 持久化传输模式，补同步虚拟设备参数并广播状态。
+	// Step 2: 持久化传输模式，重置预热失败标记，补同步虚拟设备参数与音频预热并广播状态。
 	s.mu.Lock()
 	s.cfg.Device.TransportMode = string(tm)
+	s.audioWarmupFailed = false
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.syncPersistedPrefsToVirtualDevice()
+	s.syncAudioWarmup(s.au05Mgr.State())
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
 // ReconnectDevice 重新连接当前 AU05 传输并刷新设备遥测与虚拟参数。
 func (s *StudioService) ReconnectDevice() (StudioState, error) {
-	// Step 1: 执行底层重连，成功后同步虚拟设备偏好并广播最新状态。
+	// Step 1: 执行底层重连，成功后重置预热失败标记、同步虚拟设备偏好与音频预热并广播最新状态。
 	err := s.au05Mgr.Reconnect()
 	if err == nil {
+		s.mu.Lock()
+		s.audioWarmupFailed = false
+		s.mu.Unlock()
 		s.syncPersistedPrefsToVirtualDevice()
+		s.syncAudioWarmup(s.au05Mgr.State())
 	}
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
@@ -61,10 +69,37 @@ func (s *StudioService) syncPersistedPrefsToVirtualDevice() {
 
 // SafeDisconnectDevice 同步释放 PTT、发送 Software Offline 归还离线预设并断开 AU05 句柄。
 func (s *StudioService) SafeDisconnectDevice() (StudioState, error) {
+	// Step 1: 释放活跃 PTT、断开硬件句柄、停止音频预热并刷新状态。
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	err := s.au05Mgr.SafeDisconnect()
+	s.mu.Lock()
+	s.audioWarmupFailed = false
+	s.mu.Unlock()
+	s.syncAudioWarmup(s.au05Mgr.State())
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
+}
+
+// SelectAU05AudioInput 将系统默认音频输入设备一键切回 AU05 2.4GHz 接收器并同步预热状态。
+func (s *StudioService) SelectAU05AudioInput() (StudioState, error) {
+	// Step 1: 校验执行器是否支持 CoreAudio 默认输入设备切换。
+	selector, ok := s.exec.(macos.AudioInputSelector)
+	if !ok {
+		return s.GetSnapshot(), fmt.Errorf("当前平台不支持自动切换系统麦克风")
+	}
+	if _, err := selector.SetDefaultAudioInputToAU05(); err != nil {
+		return s.GetSnapshot(), err
+	}
+
+	// Step 2: 失效音频缓存、重置预热失败标记并收敛 AU05 USB 预热状态后广播快照。
+	s.invalidateAudioInputCache()
+	s.mu.Lock()
+	s.audioWarmupFailed = false
+	s.mu.Unlock()
+	s.syncAudioWarmup(s.au05Mgr.State())
+	s.invalidateAudioInputCache()
+	s.markDirtyAndBroadcast()
+	return s.GetSnapshot(), nil
 }
 
 // UpdateDeviceSettings 持久化设备与手势手感参数，并仅对实际发生变化的硬件寄存器下发 HID 写入。
