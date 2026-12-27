@@ -16,6 +16,7 @@ import {
   formatSidebarBattery,
   shouldApplyRevision,
 } from "./lib/studioHelpers";
+import { useDialogFocus } from "./lib/useDialogFocus";
 import {
   type CustomProfileInput,
   type KeymapPresetInfo,
@@ -61,6 +62,7 @@ const presetModalMode = ref<PresetModalMode>("save");
 const editingPreset = ref<KeymapPresetInfo | null>(null);
 const presetModalBusy = ref(false);
 const presetModalError = ref("");
+const presetReturnFocusSelector = ref<string | null>(null);
 const exportedPresetJson = ref("");
 const exportedPresetTitle = ref("");
 const exportedPresetFileId = ref("preset");
@@ -68,6 +70,7 @@ const exportedPresetFileId = ref("preset");
 const permissionGuideOpen = ref(false);
 const helpMenuOpen = ref(false);
 const quickstartOpen = ref(false);
+const quickstartDialogRef = ref<HTMLDivElement | null>(null);
 const helpBtnRef = ref<HTMLButtonElement | null>(null);
 const helpMenuRef = ref<HTMLDivElement | null>(null);
 const helpMenuStyle = ref<Record<string, string>>({});
@@ -75,24 +78,37 @@ const selfCheckReport = ref<SelfCheckReport | null>(null);
 const runningSelfCheck = ref(false);
 const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
 
+useDialogFocus({
+  open: quickstartOpen,
+  dialogRef: quickstartDialogRef,
+  restoreFocusSelector: () => '[data-testid="open-selfcheck-btn"]',
+});
+
 const quickstartRows = computed<{ gesture: string; desc: string }[]>(() => {
   const layers = state.value?.layers ?? [];
   const active = layers[state.value?.activeLayer ?? 0] ?? layers[0] ?? null;
   const switchHint = describeLayerSwitchHint(active);
   const modeNames = layers.map((layer, idx) => formatLayerShortName(layer, idx)).join(" ⇄ ");
+  const k2Double = active?.keys?.[1]?.double;
+  const k2Desc =
+    k2Double === "append_send"
+      ? "单击发送 / 双击追加"
+      : k2Double === "smart_cancel"
+        ? "单击发送 / 双击取消"
+        : "单击发送 / 确认";
   if (switchHint.slot === "key2") {
     return [
       { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
       { gesture: "按住 K1", desc: "豆包语音按住说话" },
-      { gesture: "按 K2", desc: "单击发送 / 双击取消" },
+      { gesture: "按 K2", desc: k2Desc },
       { gesture: "按 K3", desc: `切换旋钮模式（${modeNames || "滚屏 ⇄ 会话"}）` },
     ];
   }
   return [
     { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
-    { gesture: "按两次旋钮", desc: "切换下一个会话" },
-    { gesture: switchHint.label.replace("切模式", ""), desc: `切换 ${modeNames || "助手 / 切换 / 工作区"}` },
     { gesture: "按住 K1", desc: "豆包语音按住说话" },
+    { gesture: "按 K2", desc: k2Desc },
+    { gesture: switchHint.label.replace("切模式", ""), desc: `切换 ${modeNames || "助手 / 切换 / 工作区"}` },
   ];
 });
 
@@ -291,8 +307,15 @@ function notifyAudioInputHijackIfNeeded(next: StudioState) {
   showToast(`系统默认麦克风被「${hijackName}」占用，可能影响语音识别 · 一键切回 AU05 ›`, {
     tone: "warn",
     durationMs: 6500,
-    action: () => {
-      runMutation(() => bridge.selectAU05AudioInput(), "已将系统默认麦克风切回 AU05");
+    action: async () => {
+      try {
+        const updated = await bridge.selectAU05AudioInput();
+        commitState(updated);
+        showToast("已将系统默认麦克风切回 AU05");
+      } catch (err) {
+        lastNotifiedHijackMic = null;
+        showToast(err instanceof Error ? err.message : "切换 AU05 麦克风失败");
+      }
     },
   });
 }
@@ -387,11 +410,18 @@ const activeTarget = computed<TargetSummary | null>(() => {
 
 const selectedAppTarget = computed<TargetSummary | null>(() => {
   if (!state.value || currentRoute.value.kind !== "app") return null;
-  return (
-    state.value.targets.find((t) => t.id === (currentRoute.value as { kind: "app"; appId: string }).appId) ??
-    activeTarget.value
-  );
+  const routeAppId = currentRoute.value.appId;
+  return state.value.targets.find((t) => t.id === routeAppId) ?? null;
 });
+
+watch(
+  [currentRoute, selectedAppTarget, state],
+  ([route, target, st]) => {
+    if (st && route.kind === "app" && !target) {
+      navigateTo({ kind: "apps" });
+    }
+  }
+);
 
 const sidebarBattery = computed(() =>
   state.value ? formatSidebarBattery(state.value.device) : ""
@@ -464,9 +494,10 @@ function openEditCustomModal(target: TargetSummary) {
   customModalOpen.value = true;
 }
 
-// 保存自定义 AI 应用配置并自动跳转到该应用详情页
+// 保存自定义 AI 应用配置并自动跳转到新增或已编辑的应用详情页
 async function onSaveCustomProfile(profile: CustomProfileInput) {
-  // Step 1: 提交配置到后端并刷新状态快照
+  // Step 1: 保存前记录已有应用 ID 集合，提交配置并刷新状态快照
+  const previousIds = new Set((state.value?.targets ?? []).map((t) => t.id));
   savingProfile.value = true;
   profileModalError.value = "";
   try {
@@ -474,9 +505,10 @@ async function onSaveCustomProfile(profile: CustomProfileInput) {
     commitState(next);
     customModalOpen.value = false;
 
-    // Step 2: 定位保存后的应用并导航至其详情页
+    // Step 2: 优先匹配显式 ID 或新增 ID，避免同名自定义应用误跳转
     const saved =
-      next.targets.find((t) => t.id === profile.id) ??
+      (profile.id ? next.targets.find((t) => t.id === profile.id) : undefined) ??
+      next.targets.find((t) => !previousIds.has(t.id)) ??
       next.targets.find((t) => t.name === profile.name);
     if (saved) {
       navigateTo({ kind: "app", appId: saved.id });
@@ -502,6 +534,8 @@ function openSavePresetModal(editing: KeymapPresetInfo | null = null) {
   editingPreset.value = editing;
   presetModalMode.value = "save";
   presetModalError.value = "";
+  presetReturnFocusSelector.value =
+    currentRoute.value.kind === "device" ? '[data-testid="studio-scene-trigger"]' : null;
   presetModalOpen.value = true;
 }
 
@@ -510,6 +544,8 @@ function openImportPresetModal() {
   editingPreset.value = null;
   presetModalMode.value = "import";
   presetModalError.value = "";
+  presetReturnFocusSelector.value =
+    currentRoute.value.kind === "device" ? '[data-testid="studio-scene-trigger"]' : null;
   presetModalOpen.value = true;
 }
 
@@ -523,6 +559,8 @@ async function onExportPreset(presetId: string, title: string) {
     exportedPresetFileId.value = presetId;
     presetModalMode.value = "export";
     presetModalError.value = "";
+    presetReturnFocusSelector.value =
+      currentRoute.value.kind === "device" ? '[data-testid="studio-scene-trigger"]' : null;
     presetModalOpen.value = true;
   } catch (err) {
     showToast(err instanceof Error ? err.message : "导出键位方案失败");
@@ -1289,6 +1327,7 @@ function onHelpWindowResize() {
       :export-file-id="exportedPresetFileId"
       :busy="presetModalBusy"
       :error-message="presetModalError"
+      :restore-focus-selector="presetReturnFocusSelector"
       @close="presetModalOpen = false"
       @save="onSaveCustomPreset"
       @import="onImportCustomPreset"
@@ -1379,6 +1418,7 @@ function onHelpWindowResize() {
           @click.self="quickstartOpen = false"
         >
           <div
+            ref="quickstartDialogRef"
             role="dialog"
             aria-modal="true"
             aria-labelledby="quickstart-modal-title"

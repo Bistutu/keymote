@@ -1390,6 +1390,15 @@ async function main() {
     );
     await driver.click("stats-reset-btn");
     await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="stats-reset-btn"]\')?.textContent || "").includes("确认重置")'
+    );
+    const statsAfterFirstClick = await getBackendState();
+    assert.ok(
+      (statsAfterFirstClick.usageStats?.totalActions ?? 0) > 0,
+      "first click on stats-reset-btn must arm confirmation without resetting stats"
+    );
+    await driver.click("stats-reset-btn");
+    await driver.waitExpr(
       '(document.querySelector(\'[data-testid="stats-total-actions"]\')?.textContent || "").trim() === "0"'
     );
     const statsAfterReset = await getBackendState();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import { formatHumanActivity, resolveUsageStats } from "../lib/studioHelpers";
 import type { StudioState } from "../types/studio";
 
@@ -11,6 +11,47 @@ const emit = defineEmits<{
   clearActivities: [];
   resetStats: [];
 }>();
+
+const confirmingReset = ref(false);
+let resetConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+// 取消重置统计的二次确认倒计时状态
+function cancelResetConfirm() {
+  confirmingReset.value = false;
+  if (resetConfirmTimer) {
+    clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = null;
+  }
+}
+
+// 执行“重置统计”两步确认逻辑：首次武装并在 3.5 秒后自动复位，再次点击真正清零
+function onResetStatsClick() {
+  // Step 1: 尚未处于确认态时启动 3.5 秒二次确认窗口
+  if (!confirmingReset.value) {
+    confirmingReset.value = true;
+    if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = setTimeout(() => {
+      cancelResetConfirm();
+    }, 3500);
+    return;
+  }
+
+  // Step 2: 确认态下正式触发归零并复位按钮状态
+  cancelResetConfirm();
+  emit("resetStats");
+}
+
+// 在确认态按下 Escape 键时取消本次重置确认
+function onResetStatsKeydown(ev: KeyboardEvent) {
+  if (!confirmingReset.value || ev.key !== "Escape") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  cancelResetConfirm();
+}
+
+onUnmounted(() => {
+  cancelResetConfirm();
+});
 
 const usageStats = computed(() => resolveUsageStats(props.state.usageStats));
 
@@ -67,9 +108,16 @@ const humanActivities = computed(() =>
             type="button"
             data-testid="stats-reset-btn"
             class="ui-btn-ghost"
-            @click="emit('resetStats')"
+            :style="
+              confirmingReset
+                ? { background: 'var(--p-red-soft)', color: 'var(--p-red)' }
+                : undefined
+            "
+            @click="onResetStatsClick"
+            @blur="cancelResetConfirm"
+            @keydown="onResetStatsKeydown"
           >
-            重置统计
+            {{ confirmingReset ? "确认重置？" : "重置统计" }}
           </button>
         </div>
         <div class="meso-bento px-4 py-4">

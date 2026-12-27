@@ -55,7 +55,7 @@ const virtualKnobPressed = ref(false);
 const rippleSeq = ref<Record<number, number>>({ 0: 0, 1: 0, 2: 0 });
 const previewHint = ref<string | null>(null);
 const savedWhisper = ref(false);
-const pttHoldDown = ref(false);
+const heldPttControl = ref<ControlIndex | null>(null);
 
 const scenePickerOpen = ref(false);
 const moreMenuOpen = ref(false);
@@ -189,8 +189,10 @@ onUnmounted(() => {
   if (flashTimer) clearTimeout(flashTimer);
   if (pressTimer) clearTimeout(pressTimer);
   if (savedTimer) clearTimeout(savedTimer);
-  if (pttHoldDown.value && selectedKeyIndex.value !== null) {
-    emit("simulateKeyHold", selectedKeyIndex.value as ControlIndex, false);
+  if (heldPttControl.value !== null) {
+    const held = heldPttControl.value;
+    heldPttControl.value = null;
+    emit("simulateKeyHold", held, false);
   }
 });
 
@@ -338,11 +340,16 @@ const pttTriggerOptions: MacSelectOption[] = [
 
 const pttTriggerPreset = ref("right_opt");
 const pttCustomKey = ref("");
+let lastSyncedPttKeys = "";
 
-// 将后端豆包 PTT 触发键列表同步到本地预设与自定义输入框
-function syncPTTFields(ptt: PTTConfig) {
-  // Step 1: 拼接触发键数组并判断属于内置预设还是自定义按键
+// 仅在服务端 triggerKeys 实际变化时同步本地预设与自定义输入框，避免无关广播清空编辑态
+function syncPTTFields(ptt: PTTConfig, force = false) {
+  // Step 1: 计算规范触发键字符串并跳过无变化的重复快照
   const joined = (ptt.triggerKeys ?? ["right_opt"]).join("+");
+  if (!force && joined === lastSyncedPttKeys) return;
+  lastSyncedPttKeys = joined;
+
+  // Step 2: 匹配内置预设或回填自定义组合键
   const known = ["right_opt", "fn", "right_cmd", "left_opt"];
   if (known.includes(joined)) {
     pttTriggerPreset.value = joined;
@@ -354,8 +361,8 @@ function syncPTTFields(ptt: PTTConfig) {
 }
 
 watch(
-  () => props.state.ptt,
-  (ptt) => syncPTTFields(ptt),
+  () => props.state.ptt.triggerKeys,
+  () => syncPTTFields(props.state.ptt),
   { immediate: true, deep: true }
 );
 
@@ -580,18 +587,20 @@ function onPreviewKnobRotate(dir: "cw" | "ccw") {
 
 /* ---- Explicit Opt-In Real-Machine Test Triggers ---- */
 
-// 显式按住“实机测试”按钮时向后端发送 PTT 按下事件
+// 显式按住“实机测试”按钮时记录精确控件索引并向后端发送 PTT 按下事件
 function onRealTestPTTDown() {
   if (selectedKeyIndex.value === null) return;
-  pttHoldDown.value = true;
-  emit("simulateKeyHold", selectedKeyIndex.value as ControlIndex, true);
+  const ctrl = selectedKeyIndex.value as ControlIndex;
+  heldPttControl.value = ctrl;
+  emit("simulateKeyHold", ctrl, true);
 }
 
-// 松开“实机测试”按钮时向后端发送 PTT 释放事件
+// 松开“实机测试”按钮时释放此前按住的精确控件索引，防止切换槽位后状态卡死
 function onRealTestPTTUp() {
-  if (!pttHoldDown.value || selectedKeyIndex.value === null) return;
-  pttHoldDown.value = false;
-  emit("simulateKeyHold", selectedKeyIndex.value as ControlIndex, false);
+  if (heldPttControl.value === null) return;
+  const ctrl = heldPttControl.value;
+  heldPttControl.value = null;
+  emit("simulateKeyHold", ctrl, false);
 }
 </script>
 

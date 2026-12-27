@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted, ref, toRef } from "vue";
+import { useDialogFocus } from "../lib/useDialogFocus";
 import type { StudioState } from "../types/studio";
 import PermissionGuidePanel from "./PermissionGuidePanel.vue";
 
@@ -15,11 +16,17 @@ const emit = defineEmits<{
   refreshState: [];
 }>();
 
+const dialogRef = ref<HTMLDivElement | null>(null);
 const isAuthorized = computed(() => props.state.permissions.accessibility);
 
-// 监听全局 Escape 键以关闭极简系统权限弹窗
+useDialogFocus({
+  open: toRef(props, "open"),
+  dialogRef,
+});
+
+// 监听全局 Escape 键以关闭极简系统权限弹窗（跳过已被内部控件消费的事件）
 function onKeydown(ev: KeyboardEvent) {
-  if (!props.open) return;
+  if (!props.open || ev.defaultPrevented) return;
   if (ev.key === "Escape") {
     ev.preventDefault();
     emit("close");
@@ -46,6 +53,7 @@ onUnmounted(() => {
         @click.self="emit('close')"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="permission-guide-title"
