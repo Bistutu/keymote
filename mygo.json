@@ -16,7 +16,8 @@
     "infoPlist": {
       "LSUIElement": false,
       "NSAppleEventsUsageDescription": "Keymote uses Apple Events to focus AI coding apps and run optional user-configured AppleScript actions.",
-      "NSInputMonitoringUsageDescription": "Keymote reads hardware key and rotary knob reports from your Ulanzi AU05 Vibe Key."
+      "NSInputMonitoringUsageDescription": "Keymote reads hardware key and rotary knob reports from your Ulanzi AU05 Vibe Key.",
+      "NSMicrophoneUsageDescription": "Keymote optionally keeps your Ulanzi AU05 2.4GHz USB receiver audio channel warm so voice input captures your first words without startup delay. Keymote never records or stores audio."
     }
   }
 }

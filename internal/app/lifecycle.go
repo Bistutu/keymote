@@ -9,6 +9,7 @@ import (
 
 	"keymote/internal/au05"
 	"keymote/internal/engine"
+	"keymote/internal/macos"
 	"keymote/internal/targets"
 )
 
@@ -62,11 +63,17 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 	var unsubs []func()
 	unsubs = append(unsubs, s.au05Mgr.SubscribeInput(s.enqueueHIDInput))
 
-	// Step 2: 订阅 AU05 设备可见状态变化，断连/休眠时立即释放 PTT 并过滤无变化心跳。
+	// Step 2: 订阅 AU05 设备可见状态变化，物理断连立即释放 PTT、瞬时离线宽限释放、同步音频预热并过滤无变化心跳。
 	unsubs = append(unsubs, s.au05Mgr.SubscribeState(func(dev au05.DeviceState) {
-		if !dev.Connected || !dev.DeviceOnline {
+		if !dev.Connected {
+			s.cancelOfflinePTTRelease()
 			s.actionEngine.ReleaseActivePTT(context.Background())
+		} else if !dev.DeviceOnline {
+			s.scheduleOfflinePTTRelease()
+		} else {
+			s.cancelOfflinePTTRelease()
 		}
+		s.syncAudioWarmup(dev)
 		key := makeDeviceVisibleKey(dev)
 		s.mu.Lock()
 		changed := !s.hasDevKey || s.lastDevKey != key
@@ -85,15 +92,172 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 			s.notifyLayerSwitchHUD(entry.LayerIndex)
 		}
 		s.handleHardwareActivityHUD(entry)
+		s.notifyAudioHijackHUDIfNeeded(entry)
 		s.requestBroadcast()
 	}))
 	return unsubs
 }
 
 const (
-	hwFailHUDCooldown = 30 * time.Second
-	hwFailStreakSpan  = 10 * time.Second
+	hwFailHUDCooldown          = 30 * time.Second
+	hwFailStreakSpan           = 10 * time.Second
+	audioHijackHUDCooldown     = 60 * time.Second
+	defaultOfflineReleaseGrace = 600 * time.Millisecond
 )
+
+// scheduleOfflinePTTRelease 在设备本体短暂休眠/离线抖动时延迟释放活跃 PTT，避免瞬时误断。
+func (s *StudioService) scheduleOfflinePTTRelease() {
+	// Step 1: 在写锁下校验运行态并复用既有定时器，避免抖动持续推迟释放。
+	s.mu.Lock()
+	if s.closed || s.offlineReleaseTimer != nil {
+		s.mu.Unlock()
+		return
+	}
+	grace := s.offlineReleaseGrace
+	if grace <= 0 {
+		s.offlineReleaseGen++
+		s.mu.Unlock()
+		s.actionEngine.ReleaseActivePTT(context.Background())
+		return
+	}
+	s.offlineReleaseGen++
+	gen := s.offlineReleaseGen
+	var timer *time.Timer
+	timer = time.AfterFunc(grace, func() {
+		// Step 2: 定时器到期后校验代际与关闭态，再在解锁后复查设备是否仍离线。
+		s.mu.Lock()
+		if s.offlineReleaseGen != gen || s.offlineReleaseTimer != timer {
+			s.mu.Unlock()
+			return
+		}
+		s.offlineReleaseTimer = nil
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		if !s.au05Mgr.State().DeviceOnline {
+			s.actionEngine.ReleaseActivePTT(context.Background())
+		}
+	})
+	s.offlineReleaseTimer = timer
+	s.mu.Unlock()
+}
+
+// cancelOfflinePTTRelease 递增代际并立即取消待执行的设备离线 PTT 延迟释放定时器。
+func (s *StudioService) cancelOfflinePTTRelease() {
+	// Step 1: 在写锁下递增代际并停止尚在等待的离线释放定时器。
+	s.mu.Lock()
+	s.offlineReleaseGen++
+	if s.offlineReleaseTimer != nil {
+		s.offlineReleaseTimer.Stop()
+		s.offlineReleaseTimer = nil
+	}
+	s.mu.Unlock()
+}
+
+// maybeAutoSelectAU05Mic 在开启防抢占开关且硬件在线时自动将默认输入切回 AU05 接收器。
+func (s *StudioService) maybeAutoSelectAU05Mic(dev au05.DeviceState) bool {
+	// Step 1: 校验防抢占开关、服务运行态与实体在线条件。
+	s.mu.RLock()
+	enabled := !s.closed && s.started &&
+		s.cfg.PTT.Enabled && s.cfg.PTT.AutoSelectAU05Mic &&
+		dev.Mode != au05.ModeVirtual && dev.ActiveTransport != "virtual" &&
+		dev.Connected && dev.DeviceOnline
+	s.mu.RUnlock()
+	if !enabled {
+		return false
+	}
+	selector, ok := s.exec.(macos.AudioInputSelector)
+	if !ok {
+		return false
+	}
+
+	// Step 2: 强制刷新状态，仅在检测到 AU05 且非默认输入时无锁切回并失效缓存。
+	st := s.getAudioInputStatus(true)
+	if st == nil || !st.AU05Detected || st.AU05IsDefault {
+		return false
+	}
+	_, err := selector.SetDefaultAudioInputToAU05()
+	s.invalidateAudioInputCache()
+	if err == nil {
+		s.requestBroadcast()
+		return true
+	}
+	return false
+}
+
+// notifyAudioHijackHUDIfNeeded 在真实硬件按住说话且默认输入被其他设备抢占时按 60 秒节流弹出 HUD 提醒。
+func (s *StudioService) notifyAudioHijackHUDIfNeeded(entry engine.ActivityEntry) {
+	// Step 1: 仅响应成功的物理硬件 ptt_start 事件并检查缓存中的麦克风抢占状态。
+	if entry.Source != "hardware" || entry.Gesture != "ptt_start" || !entry.OK {
+		return
+	}
+	st := s.getAudioInputStatus(false)
+	if st == nil || !st.AU05Detected || st.AU05IsDefault {
+		return
+	}
+
+	// Step 2: 按 60 秒冷却窗口节流推送提醒，避免连续说话打扰用户。
+	now := s.currentHWFailTime()
+	s.mu.Lock()
+	if !s.lastAudioHijackHUDAt.IsZero() && now.Sub(s.lastAudioHijackHUDAt) < audioHijackHUDCooldown {
+		s.mu.Unlock()
+		return
+	}
+	s.lastAudioHijackHUDAt = now
+	s.mu.Unlock()
+	s.notifyHUD("麦克风提醒", fmt.Sprintf("当前系统默认输入为「%s」，并非 AU05 接收器，可在 Keymote 一键切回", st.DefaultName))
+}
+
+// syncAudioWarmup 按设备在线状态与用户偏好启停 AU05 2.4GHz USB 接收器无录音预热。
+func (s *StudioService) syncAudioWarmup(dev au05.DeviceState) {
+	// Step 1: 按需执行防抢占自动切回，再校验执行器是否实现 AudioInputWarmer。
+	s.maybeAutoSelectAU05Mic(dev)
+	warmer, ok := s.exec.(macos.AudioInputWarmer)
+	if !ok {
+		return
+	}
+	s.mu.RLock()
+	shouldWarm := !s.closed && s.started &&
+		s.cfg.PTT.Enabled && s.cfg.PTT.MicWarmupEnabled &&
+		dev.Mode != au05.ModeVirtual && dev.ActiveTransport != "virtual" &&
+		dev.Connected && dev.DeviceOnline
+	failed := s.audioWarmupFailed
+	s.mu.RUnlock()
+
+	// Step 2: 无锁调用 CoreAudio 启停，并在状态变化时失效音频缓存、失败后抑制重试风暴。
+	wasActive := warmer.IsAU05AudioWarmupActive()
+	if !shouldWarm {
+		warmer.StopAU05AudioWarmup()
+		if wasActive {
+			s.invalidateAudioInputCache()
+		}
+		if !dev.Connected {
+			s.mu.Lock()
+			s.audioWarmupFailed = false
+			s.mu.Unlock()
+		}
+		return
+	}
+	if failed || wasActive {
+		return
+	}
+	if active, err := warmer.StartAU05AudioWarmup(); err != nil {
+		s.mu.Lock()
+		s.audioWarmupFailed = true
+		s.mu.Unlock()
+	} else if active {
+		s.invalidateAudioInputCache()
+	}
+}
+
+// stopAudioWarmup 无条件停止 AU05 2.4GHz USB 接收器音频预热（用于休眠与退出路径）。
+func (s *StudioService) stopAudioWarmup() {
+	if warmer, ok := s.exec.(macos.AudioInputWarmer); ok {
+		warmer.StopAU05AudioWarmup()
+	}
+}
 
 // handleHardwareActivityHUD 监控物理硬件按键执行结果，在缺少辅助功能或 10 秒内连续失败时按 30 秒节流弹出 HUD 提示。
 func (s *StudioService) handleHardwareActivityHUD(entry engine.ActivityEntry) {
@@ -182,9 +346,13 @@ func conciseHardwareFailureReason(msg string) string {
 	return trimmed
 }
 
-// enqueueHIDInput 将 AU05 输入事件非阻塞送入有界 FIFO，在队满时为 KeyUp 腾出槽位。
+// enqueueHIDInput 将 AU05 输入事件非阻塞送入有界 FIFO；GestureUp 带外取消 pending PTT 且在队满时腾出旧槽位。
 func (s *StudioService) enqueueHIDInput(ev au05.InputEvent) {
-	// Step 1: 推送即时前端高亮事件并尝试直接入队。
+	// Step 1: 收到任意新输入即取消离线宽限释放，并带外取消尚未进入按住态的 pending PTT。
+	s.cancelOfflinePTTRelease()
+	if ev.Gesture == au05.GestureUp {
+		s.actionEngine.CancelPendingPTT(ev.Control)
+	}
 	if s.emitMyGoEvents {
 		DevicePressUpdated.Broadcast(ev)
 	}
@@ -194,14 +362,19 @@ func (s *StudioService) enqueueHIDInput(ev au05.InputEvent) {
 	default:
 	}
 
-	// Step 2: 极端突发下丢弃队首旧事件以保障 GestureUp（PTT 松开）绝不丢失。
-	if ev.Gesture == au05.GestureUp {
+	// Step 2: 极端突发下循环腾出队首旧事件，确保 GestureUp（PTT 松开）绝不因队列饱和而丢失。
+	if ev.Gesture != au05.GestureUp {
+		return
+	}
+	maxRetries := cap(s.inputCh) + 4
+	for i := 0; i < maxRetries; i++ {
 		select {
 		case <-s.inputCh:
 		default:
 		}
 		select {
 		case s.inputCh <- ev:
+			return
 		default:
 		}
 	}
@@ -334,7 +507,9 @@ func HandleSystemSleep(s *StudioService) {
 		return
 	}
 
-	// Step 2: 释放活跃 PTT、发送 Software Offline 并通知状态刷新。
+	// Step 2: 取消离线宽限释放、停止音频预热、立即释放活跃 PTT、发送 Software Offline 并通知状态刷新。
+	s.cancelOfflinePTTRelease()
+	s.stopAudioWarmup()
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	s.au05Mgr.HandleSystemSleep()
 	s.requestBroadcast()
@@ -604,7 +779,8 @@ func CloseService(s *StudioService) error {
 	s.targetMgr.Stop()
 	s.stopAndDrainWorkers(workerCancel)
 
-	// Step 3: 释放残留 PTT、落盘使用统计并向 AU05 发送 Software Offline 归还离线预设。
+	// Step 3: 停止音频预热、释放残留 PTT、落盘使用统计并向 AU05 发送 Software Offline 归还离线预设。
+	s.stopAudioWarmup()
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	_ = s.usageStats.Flush()
 	_ = s.au05Mgr.Close()
@@ -621,6 +797,11 @@ func (s *StudioService) markClosedLocked() ([]func(), context.CancelFunc, bool) 
 	}
 	s.closed = true
 	s.started = false
+	s.offlineReleaseGen++
+	if s.offlineReleaseTimer != nil {
+		s.offlineReleaseTimer.Stop()
+		s.offlineReleaseTimer = nil
+	}
 	s.onTraySync = nil
 	s.onTraySummary = nil
 	s.onThemeSync = nil

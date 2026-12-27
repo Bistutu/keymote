@@ -131,6 +131,7 @@ type darwinAPIs struct {
 
 	// Carbon / HIToolbox TIS (Input Source selection)
 	tisCreateInputSourceList         func(properties uintptr, includeAllInstalled uint8) uintptr
+	tisCopyCurrentKeyboardInputSource func() uintptr
 	tisGetInputSourceProperty        func(inputSource uintptr, propertyKey uintptr) uintptr
 	tisSelectInputSource             func(inputSource uintptr) int32
 	kTISPropertyInputSourceID        uintptr // CFStringRef
@@ -406,6 +407,9 @@ func (d *darwinAPIs) loadOptionalIOKitAndCarbon() {
 	if carbonLib, cErr := purego.Dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", purego.RTLD_LAZY|purego.RTLD_GLOBAL); cErr == nil {
 		if _, symErr := purego.Dlsym(carbonLib, "TISCreateInputSourceList"); symErr == nil {
 			purego.RegisterLibFunc(&d.tisCreateInputSourceList, carbonLib, "TISCreateInputSourceList")
+			if _, curErr := purego.Dlsym(carbonLib, "TISCopyCurrentKeyboardInputSource"); curErr == nil {
+				purego.RegisterLibFunc(&d.tisCopyCurrentKeyboardInputSource, carbonLib, "TISCopyCurrentKeyboardInputSource")
+			}
 			purego.RegisterLibFunc(&d.tisGetInputSourceProperty, carbonLib, "TISGetInputSourceProperty")
 			purego.RegisterLibFunc(&d.tisSelectInputSource, carbonLib, "TISSelectInputSource")
 			if sym, kErr := purego.Dlsym(carbonLib, "kTISPropertyInputSourceID"); kErr == nil && sym != 0 {

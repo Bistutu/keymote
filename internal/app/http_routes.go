@@ -90,11 +90,12 @@ func (bc *bridgeContext) registerDeviceAndHookRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/permissions/accessibility", bc.handleRequestAccessibility)
 	mux.HandleFunc("/api/permissions/open-settings", bc.handleOpenSystemSettings)
 
-	// Step 2: 注册设备传输模式、硬件参数设置、重连与安全断开路由。
+	// Step 2: 注册设备传输模式、硬件参数设置、重连、安全断开与一键切换 AU05 麦克风路由。
 	mux.HandleFunc("/api/device/transport", bc.handleSetTransportMode)
 	mux.HandleFunc("/api/device/settings", bc.handleUpdateDeviceSettings)
 	mux.HandleFunc("/api/device/reconnect", bc.handleReconnectDevice)
 	mux.HandleFunc("/api/device/disconnect", bc.handleDisconnectDevice)
+	mux.HandleFunc("/api/audio/select-au05", bc.handleSelectAU05AudioInput)
 }
 
 // handleHealth 返回桥接服务运行状态、Hook 地址与当前活动层。
@@ -673,5 +674,14 @@ func (bc *bridgeContext) handleDisconnectDevice(w http.ResponseWriter, r *http.R
 		return
 	}
 	st, err := bc.svc.SafeDisconnectDevice()
+	writeStateOrErr(w, st, err)
+}
+
+// handleSelectAU05AudioInput 将系统默认音频输入设备一键切回 AU05 2.4GHz 接收器。
+func (bc *bridgeContext) handleSelectAU05AudioInput(w http.ResponseWriter, r *http.Request) {
+	if !requireBridgeMethod(w, r, http.MethodPost) {
+		return
+	}
+	st, err := bc.svc.SelectAU05AudioInput()
 	writeStateOrErr(w, st, err)
 }

@@ -112,6 +112,7 @@ let mediaQuery: MediaQueryList | null = null;
 let activityTrackerReady = false;
 let lastSeenActivityId: string | null = null;
 let lastHardwareFailureToastAt = 0;
+let lastNotifiedHijackMic: string | null = null;
 
 // Diff guards avoid redundant synchronous localStorage & dataset mutations on every broadcast
 let lastAppliedThemeMode: ThemeMode | null = null;
@@ -276,6 +277,28 @@ function applyReducedMotion(enabled: boolean) {
   }
 }
 
+// 在系统默认麦克风被其他设备抢占时发出非打扰的一次性可点击提示
+function notifyAudioInputHijackIfNeeded(next: StudioState) {
+  // Step 1: 未检测到 AU05 或已恢复为默认输入时重置去重标记
+  if (!next.audioInput?.au05Detected || next.audioInput.au05IsDefault) {
+    lastNotifiedHijackMic = null;
+    return;
+  }
+  if (typeof document !== "undefined" && document.hidden) return;
+
+  // Step 2: 同一抢占设备仅提示一次，并提供一键切回 AU05 的操作入口
+  const hijackName = next.audioInput.defaultName?.trim() || "其他输入设备";
+  if (hijackName === lastNotifiedHijackMic) return;
+  lastNotifiedHijackMic = hijackName;
+  showToast(`系统默认麦克风被「${hijackName}」占用，可能影响语音识别 · 一键切回 AU05 ›`, {
+    tone: "warn",
+    durationMs: 6500,
+    action: () => {
+      runMutation(() => bridge.selectAU05AudioInput(), "已将系统默认麦克风切回 AU05");
+    },
+  });
+}
+
 // 按修订号单调提交新状态快照并差量刷新视觉属性与硬件失败提示
 function commitState(next: StudioState) {
   // Step 1: 过滤乱序或陈旧修订号，写入最新浅层快照
@@ -284,11 +307,12 @@ function commitState(next: StudioState) {
   }
   state.value = next;
 
-  // Step 2: 差量同步视觉属性并检查最新物理硬件失败提醒
+  // Step 2: 差量同步视觉属性并检查最新物理硬件失败与麦克风抢占提醒
   applyTheme(next.theme);
   applyWindowStyle(next.windowStyle);
   applyReducedMotion(next.reducedMotion);
   notifyHardwareFailureIfNeeded(next);
+  notifyAudioInputHijackIfNeeded(next);
 }
 
 // 执行后端状态变更调用并统一处理成功提示与异常文案
@@ -1236,6 +1260,7 @@ function onHelpWindowResize() {
             "
             @set-auto-jump-on-key="runMutation(() => bridge.setAutoJumpOnKey($event))"
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
+            @select-au05-mic="runMutation(() => bridge.selectAU05AudioInput(), '已将系统默认麦克风切回 AU05')"
             @set-transport-mode="runMutation(() => bridge.setTransportMode($event), '已切换设备连接模式')"
             @update-hardware-settings="
               runMutation(() => bridge.updateHardwareSettings($event), '硬件参数已保存')

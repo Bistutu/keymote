@@ -47,6 +47,17 @@ export interface AdapterCaps {
 
 export type AgentStatus = string;
 
+/** AudioInputStatus 描述当前系统默认麦克风与 AU05 2.4GHz 接收器麦克风状态。 */
+export interface AudioInputStatus {
+  hasInput: boolean;
+  defaultName?: string;
+  defaultTransport?: string;
+  au05Detected: boolean;
+  au05IsDefault: boolean;
+  au05DeviceName?: string;
+  warmupActive: boolean;
+}
+
 export type ControlID = number;
 
 /** CustomProfileInput 承载前端弹窗提交的自定义 AI 应用配置。 */
@@ -173,8 +184,12 @@ export interface PTTConfig {
   autoFocusInput: boolean;
   autoSendOnRelease: boolean;
   autoSendDelayMs: number;
+  releaseDelayMs: number;
+  inputSourceSettleMs: number;
   switchInputSource: boolean;
   inputSourceId: string;
+  micWarmupEnabled: boolean;
+  autoSelectAU05Mic: boolean;
   maxHoldSec: number;
 }
 
@@ -237,6 +252,7 @@ export interface StudioState {
   hookServerRunning: boolean;
   ptt: PTTConfig;
   pttActive: boolean;
+  audioInput?: AudioInputStatus;
   permissions: PermissionStatus;
   device: DeviceSnapshot;
   layers: LayerView[];
@@ -333,6 +349,8 @@ export const StudioService = {
   saveCustomKeymapPreset: bind<[SaveKeymapPresetRequest], StudioState>("StudioService.SaveCustomKeymapPreset", (req: SaveKeymapPresetRequest) => [req]),
   /** SaveCustomProfile 创建或更新用户自定义 AI 应用 Profile（空 ID 自动派生安全标识符）。 */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
+  /** SelectAU05AudioInput 将系统默认音频输入设备一键切回 AU05 2.4GHz 接收器并同步预热状态。 */
+  selectAU05AudioInput: bind<[], StudioState>("StudioService.SelectAU05AudioInput", () => []),
   /** SetAutoJumpOnKey 切换按键时是否自动跳转到目标 AI 应用（false 为默认全局前景模式）。 */
   setAutoJumpOnKey: bind<[boolean], StudioState>("StudioService.SetAutoJumpOnKey", (enabled: boolean) => [enabled]),
   /** SetHideDockOnClose 更新并持久化“关闭窗口时隐藏程序坞图标”开关。 */
@@ -371,7 +389,7 @@ export const StudioService = {
   updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),
   /** UpdateLayerKeymap 保存单个功能层的按键短按/双击/长按及旋钮绑定并实时同步双击窗口。 */
   updateLayerKeymap: bind<[LayerView], StudioState>("StudioService.UpdateLayerKeymap", (layer: LayerView) => [layer]),
-  /** UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置。 */
+  /** UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置并实时同步音频预热。 */
   updatePTTConfig: bind<[PTTConfig], StudioState>("StudioService.UpdatePTTConfig", (ptt: PTTConfig) => [ptt]),
 } as const;
 

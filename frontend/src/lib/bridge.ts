@@ -28,6 +28,10 @@ import { MockBridge } from "./mockBridge";
 
 export type { BridgeMode, StudioBridge } from "./bridgeTypes";
 
+export type ExtendedStudioBridge = StudioBridge & {
+  selectAU05AudioInput(): Promise<StudioState>;
+};
+
 const httpBaseUrl = (import.meta.env.VITE_BRIDGE_HTTP_URL as string | undefined)?.replace(/\/+$/, "");
 const httpBridgeToken = (import.meta.env.VITE_BRIDGE_HTTP_TOKEN as string | undefined)?.trim() || "";
 
@@ -181,6 +185,11 @@ class MyGoBridge implements StudioBridge {
   // 更新豆包按住说话参数
   async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
     return (await StudioService.updatePTTConfig(ptt)) as unknown as StudioState;
+  }
+
+  // 一键将系统默认麦克风切回 AU05 2.4GHz 接收器
+  async selectAU05AudioInput(): Promise<StudioState> {
+    return (await StudioService.selectAU05AudioInput()) as unknown as StudioState;
   }
 
   // 直接触发指定应用的单条动作
@@ -427,6 +436,10 @@ class HttpBridge implements StudioBridge {
   updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
     return this.request<StudioState>("/api/ptt", ptt);
   }
+  // 一键将系统默认麦克风切回 AU05 2.4GHz 接收器
+  selectAU05AudioInput(): Promise<StudioState> {
+    return this.request<StudioState>("/api/audio/select-au05", {});
+  }
   // 执行指定目标单条动作
   executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
     return this.request<StudioState>("/api/execute", { targetId, actionId });
@@ -556,10 +569,10 @@ class HttpBridge implements StudioBridge {
 }
 
 // 按运行环境自动创建 MyGo / HTTP / Mock 状态桥接实例
-export function createStudioBridge(): StudioBridge {
+export function createStudioBridge(): ExtendedStudioBridge {
   if (isMyGo()) return new MyGoBridge();
   if (httpBaseUrl) return new HttpBridge(httpBaseUrl, httpBridgeToken);
   return new MockBridge();
 }
 
-export const studioBridge: StudioBridge = createStudioBridge();
+export const studioBridge: ExtendedStudioBridge = createStudioBridge();

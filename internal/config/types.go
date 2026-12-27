@@ -9,8 +9,12 @@ const (
 	DefaultLongPressMs    = 450
 	DefaultDoublePressMs  = 260
 	DefaultScrollStep     = 3
-	DefaultPTTDelayMs     = 260
-	DefaultPTTMaxHoldSec  = 60
+	DefaultPTTDelayMs             = 260
+	DefaultPTTReleaseDelayMs      = 320
+	MaxPTTReleaseDelayMs          = 1500
+	DefaultPTTInputSourceSettleMs = 35
+	MaxPTTInputSourceSettleMs     = 500
+	DefaultPTTMaxHoldSec          = 60
 	DefaultDoubaoSourceID = "com.bytedance.inputmethod.doubaoime"
 
 	MaxSequenceDepth = 4
@@ -187,14 +191,18 @@ type DevicePrefs struct {
 
 // PTTConfig 配置按住说话语音输入（如豆包输入法右 Option 触发）。
 type PTTConfig struct {
-	Enabled           bool     `json:"enabled"`
-	TriggerKeys       []string `json:"triggerKeys"`       // default: ["right_opt"]
-	AutoFocusInput    bool     `json:"autoFocusInput"`    // default: true
-	AutoSendOnRelease bool     `json:"autoSendOnRelease"` // default: false
-	AutoSendDelayMs   int      `json:"autoSendDelayMs"`   // default: 260
-	SwitchInputSource bool     `json:"switchInputSource"` // default: false
-	InputSourceID     string   `json:"inputSourceId"`     // default: "com.bytedance.inputmethod.doubaoime"
-	MaxHoldSec        int      `json:"maxHoldSec"`        // default: 60
+	Enabled             bool     `json:"enabled"`
+	TriggerKeys         []string `json:"triggerKeys"`         // default: ["right_opt"]
+	AutoFocusInput      bool     `json:"autoFocusInput"`      // default: true
+	AutoSendOnRelease   bool     `json:"autoSendOnRelease"`   // default: false
+	AutoSendDelayMs     int      `json:"autoSendDelayMs"`     // default: 260
+	ReleaseDelayMs      int      `json:"releaseDelayMs"`      // default: 320
+	InputSourceSettleMs int      `json:"inputSourceSettleMs"` // default: 35
+	SwitchInputSource   bool     `json:"switchInputSource"`   // default: false
+	InputSourceID       string   `json:"inputSourceId"`       // default: "com.bytedance.inputmethod.doubaoime"
+	MicWarmupEnabled    bool     `json:"micWarmupEnabled"`    // default: true
+	AutoSelectAU05Mic   bool     `json:"autoSelectAU05Mic"`   // default: false
+	MaxHoldSec          int      `json:"maxHoldSec"`          // default: 60
 }
 
 // AppConfig 是持久化于 config.json 的顶层应用配置结构。

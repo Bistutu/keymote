@@ -49,10 +49,13 @@ type StudioService struct {
 	hwFailStreak      int
 	hwFailNowFn       func() time.Time
 
-	cachedHooks         []targets.HookTargetStatus
-	cachedHooksAt       time.Time
-	cachedCustomPresets []config.KeymapPreset
-	customPresetsLoaded bool
+	cachedHooks          []targets.HookTargetStatus
+	cachedHooksAt        time.Time
+	cachedAudioInput     *AudioInputStatus
+	cachedAudioInputAt   time.Time
+	lastAudioHijackHUDAt time.Time
+	cachedCustomPresets  []config.KeymapPreset
+	customPresetsLoaded  bool
 
 	unsubs            []func()
 	nextSubID         int
@@ -74,6 +77,11 @@ type StudioService struct {
 	hasBroadcast      bool
 	hasDevKey         bool
 	lastDevKey        deviceVisibleKey
+
+	offlineReleaseGrace time.Duration
+	offlineReleaseTimer *time.Timer
+	offlineReleaseGen   uint64
+	audioWarmupFailed   bool
 
 	workerCancel   context.CancelFunc
 	workerWG       sync.WaitGroup
@@ -217,9 +225,10 @@ func buildStudioServiceInstance(
 		lastHookEventAt: make(map[string]time.Time),
 		stateSubs:       make(map[int]func(StudioState)),
 		rawSubs:         make(map[int]func([]byte)),
-		broadcastSigCh:  make(chan struct{}, 1),
-		inputCh:         make(chan au05.InputEvent, inputQueueDepth),
-		ledSigCh:        make(chan struct{}, 1),
+		broadcastSigCh:      make(chan struct{}, 1),
+		inputCh:             make(chan au05.InputEvent, inputQueueDepth),
+		ledSigCh:            make(chan struct{}, 1),
+		offlineReleaseGrace: defaultOfflineReleaseGrace,
 	}
 
 	// Step 2: 记录初始窗口可见态、版本号与当前系统权限基线。
@@ -313,6 +322,67 @@ func (s *StudioService) notifyHUD(title, body string) {
 	if show && fn != nil {
 		fn(title, body)
 	}
+}
+
+// invalidateAudioInputCache 清空系统麦克风状态内存缓存，促使下次查询重新探测 CoreAudio。
+func (s *StudioService) invalidateAudioInputCache() {
+	s.mu.Lock()
+	s.cachedAudioInput = nil
+	s.cachedAudioInputAt = time.Time{}
+	s.mu.Unlock()
+}
+
+// cloneAudioInputStatus 返回 AudioInputStatus 的独立副本，防止调用方篡改缓存状态。
+func cloneAudioInputStatus(src *AudioInputStatus) *AudioInputStatus {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	return &cp
+}
+
+// getAudioInputStatus 返回带 3 秒 TTL 缓存的系统麦克风状态副本（无锁调用 CoreAudio 探测）。
+func (s *StudioService) getAudioInputStatus(forceRefresh bool) *AudioInputStatus {
+	// Step 1: 仅在执行器支持只读音频探测时读取或刷新缓存。
+	inspector, ok := s.exec.(macos.AudioInputInspector)
+	if !ok {
+		return nil
+	}
+	if !forceRefresh {
+		s.mu.RLock()
+		if s.cachedAudioInput != nil && time.Since(s.cachedAudioInputAt) < audioInputCacheTTL {
+			out := cloneAudioInputStatus(s.cachedAudioInput)
+			s.mu.RUnlock()
+			return out
+		}
+		s.mu.RUnlock()
+	}
+
+	// Step 2: 在无锁状态下探测默认输入设备与 AU05 预热状态，再更新缓存并返回副本。
+	summary := inspector.InspectAudioInputs()
+	warmer, hasWarmer := s.exec.(macos.AudioInputWarmer)
+	warmupActive := hasWarmer && warmer.IsAU05AudioWarmupActive()
+	status := &AudioInputStatus{
+		HasInput:     summary.HasInput,
+		WarmupActive: warmupActive,
+	}
+	if summary.HasInput {
+		status.DefaultName = resolveDefaultAudioInputName(summary)
+	}
+	if summary.DefaultDevice != nil {
+		status.DefaultTransport = summary.DefaultDevice.Transport
+	}
+	if au05Dev := findAU05AudioInput(summary); au05Dev != nil {
+		status.AU05Detected = true
+		status.AU05IsDefault = au05Dev.IsDefault
+		status.AU05DeviceName = au05Dev.Name
+	}
+
+	s.mu.Lock()
+	s.cachedAudioInput = cloneAudioInputStatus(status)
+	s.cachedAudioInputAt = time.Now()
+	s.mu.Unlock()
+	return status
 }
 
 // invalidateHookCache 清空 Hook 安装状态内存缓存，促使下次快照重新探测磁盘。
