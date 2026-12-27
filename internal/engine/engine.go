@@ -17,7 +17,8 @@ import (
 
 const (
 	maxActivityEntries      = 100
-	defaultPTTActivateDelay = 0 // DarwinExecutor.ActivateApp 已内置前景轮询与 60ms 稳定等待
+	defaultPTTActivateDelay = 0                      // DarwinExecutor.ActivateApp 已内置前景轮询与 60ms 稳定等待
+	defaultPTTFocusTimeout  = 180 * time.Millisecond // 聚焦输入框最大等待时长，避免 AX 卡顿阻塞按下触发键
 )
 
 // skipActivateOnlyParams 在全局前景模式下复用只读参数表，避免每次按键分配新 map。
@@ -57,8 +58,13 @@ type activePTTSession struct {
 	triggerKeys    []string
 	autoSend       bool
 	autoSendDelay  time.Duration
+	releaseDelay   time.Duration
+	maxHold        time.Duration
 	startedAt      time.Time
 	watchdog       *time.Timer
+	releaseTimer   *time.Timer
+	releaseGen     uint64
+	releasing      bool
 	cancelFn       context.CancelFunc
 	token          uint64
 	held           bool
@@ -83,6 +89,7 @@ type ActionEngine struct {
 	seq             atomic.Uint64
 	nowFn           func() time.Time
 	pttActivateWait time.Duration
+	pttFocusTimeout time.Duration
 
 	activePTT       *activePTTSession
 	heldPTTControls map[au05.ControlID]bool
@@ -123,6 +130,7 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		activeLayer:     cp.ActiveLayer,
 		nowFn:           time.Now,
 		pttActivateWait: defaultPTTActivateDelay,
+		pttFocusTimeout: defaultPTTFocusTimeout,
 		heldPTTControls: make(map[au05.ControlID]bool),
 		suppressGesture: make(map[au05.ControlID]bool),
 		longSuppressed:  make(map[au05.ControlID]bool),
@@ -875,6 +883,10 @@ func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, p
 			delete(e.heldPTTControls, ev.Control)
 			delete(e.suppressGesture, ev.Control)
 			delete(e.longSuppressed, ev.Control)
+			return "", "", pttEdgeSwallow, "", 0
+		}
+		if e.activePTT != nil && e.activePTT.control == ev.Control && e.activePTT.held && e.activePTT.releasing && !e.activePTT.canceled {
+			e.resumePTTFromReleaseTailLocked(e.activePTT, ev.Control)
 			return "", "", pttEdgeSwallow, "", 0
 		}
 		e.heldPTTControls[ev.Control] = true

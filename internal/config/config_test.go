@@ -902,3 +902,179 @@ func TestMigrateLegacyConfigToKeymote(t *testing.T) {
 		t.Fatalf("expected existing Keymote config not overwritten, got theme=%q", after.Theme)
 	}
 }
+
+func TestPTTReleaseDelayAndInputSourceSettleConfig(t *testing.T) {
+	// Defaults match specification.
+	def := DefaultConfig()
+	if def.PTT.AutoSendDelayMs != DefaultPTTDelayMs {
+		t.Fatalf("AutoSendDelayMs = %d, want %d", def.PTT.AutoSendDelayMs, DefaultPTTDelayMs)
+	}
+	if def.PTT.ReleaseDelayMs != 320 || def.PTT.InputSourceSettleMs != 35 {
+		t.Fatalf("unexpected default PTT timing: releaseDelayMs=%d inputSourceSettleMs=%d",
+			def.PTT.ReleaseDelayMs, def.PTT.InputSourceSettleMs)
+	}
+
+	// Explicit 0 must be preserved by Normalize().
+	zeroCfg := DefaultConfig()
+	zeroCfg.PTT.ReleaseDelayMs = 0
+	zeroCfg.PTT.InputSourceSettleMs = 0
+	zeroCfg.Normalize()
+	if zeroCfg.PTT.ReleaseDelayMs != 0 || zeroCfg.PTT.InputSourceSettleMs != 0 {
+		t.Fatalf("explicit zero PTT timing clobbered: releaseDelayMs=%d inputSourceSettleMs=%d",
+			zeroCfg.PTT.ReleaseDelayMs, zeroCfg.PTT.InputSourceSettleMs)
+	}
+
+	// Negative and overflow values clamp cleanly.
+	negCfg := DefaultConfig()
+	negCfg.PTT.ReleaseDelayMs = -10
+	negCfg.PTT.InputSourceSettleMs = -5
+	negCfg.Normalize()
+	if negCfg.PTT.ReleaseDelayMs != 0 || negCfg.PTT.InputSourceSettleMs != 0 {
+		t.Fatalf("negative PTT timing did not clamp to 0: %+v", negCfg.PTT)
+	}
+
+	overCfg := DefaultConfig()
+	overCfg.PTT.ReleaseDelayMs = 9999
+	overCfg.PTT.InputSourceSettleMs = 9999
+	overCfg.Normalize()
+	if overCfg.PTT.ReleaseDelayMs != MaxPTTReleaseDelayMs || overCfg.PTT.InputSourceSettleMs != MaxPTTInputSourceSettleMs {
+		t.Fatalf("overflow PTT timing did not clamp to max: %+v", overCfg.PTT)
+	}
+
+	// Legacy config.json missing releaseDelayMs/inputSourceSettleMs inherits 320/35 on Load().
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	legacy := `{
+  "version": 1,
+  "ptt": {
+    "enabled": true,
+    "triggerKeys": ["right_opt"],
+    "autoFocusInput": true,
+    "autoSendOnRelease": false,
+    "autoSendDelayMs": 260,
+    "switchInputSource": true,
+    "inputSourceId": "com.bytedance.inputmethod.doubaoime",
+    "maxHoldSec": 60
+  }
+}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if loaded.PTT.ReleaseDelayMs != 320 || loaded.PTT.InputSourceSettleMs != 35 {
+		t.Fatalf("legacy upgrade timing mismatch: releaseDelayMs=%d inputSourceSettleMs=%d",
+			loaded.PTT.ReleaseDelayMs, loaded.PTT.InputSourceSettleMs)
+	}
+
+	// Explicit 0 round-trips through Save()/Load().
+	loaded.PTT.ReleaseDelayMs = 0
+	loaded.PTT.InputSourceSettleMs = 0
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save zero timing: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load zero timing: %v", err)
+	}
+	if reloaded.PTT.ReleaseDelayMs != 0 || reloaded.PTT.InputSourceSettleMs != 0 {
+		t.Fatalf("zero timing round-trip mismatch: releaseDelayMs=%d inputSourceSettleMs=%d",
+			reloaded.PTT.ReleaseDelayMs, reloaded.PTT.InputSourceSettleMs)
+	}
+}
+
+func TestPTTMicWarmupEnabledConfig(t *testing.T) {
+	// Default enables AU05 USB mic warmup.
+	def := DefaultConfig()
+	if !def.PTT.MicWarmupEnabled {
+		t.Fatal("expected default PTT.MicWarmupEnabled == true")
+	}
+
+	// Explicit false must be preserved by Normalize().
+	off := DefaultConfig()
+	off.PTT.MicWarmupEnabled = false
+	off.Normalize()
+	if off.PTT.MicWarmupEnabled {
+		t.Fatal("expected explicit MicWarmupEnabled=false preserved after Normalize()")
+	}
+
+	// Legacy config.json missing micWarmupEnabled inherits true on Store.Load().
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	legacy := `{"version":1,"ptt":{"enabled":true,"triggerKeys":["right_opt"]}}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if !loaded.PTT.MicWarmupEnabled {
+		t.Fatal("expected legacy config to inherit MicWarmupEnabled=true")
+	}
+
+	// Explicit false round-trips through Save()/Load().
+	loaded.PTT.MicWarmupEnabled = false
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save MicWarmupEnabled=false: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load MicWarmupEnabled=false: %v", err)
+	}
+	if reloaded.PTT.MicWarmupEnabled {
+		t.Fatal("expected MicWarmupEnabled=false persisted across Save()/Load()")
+	}
+}
+
+func TestPTTAutoSelectAU05MicConfig(t *testing.T) {
+	// Default must be opt-in false to avoid hijacking external studio mics.
+	def := DefaultConfig()
+	if def.PTT.AutoSelectAU05Mic {
+		t.Fatal("expected default PTT.AutoSelectAU05Mic == false")
+	}
+
+	// Explicit true must be preserved by Normalize().
+	on := DefaultConfig()
+	on.PTT.AutoSelectAU05Mic = true
+	on.Normalize()
+	if !on.PTT.AutoSelectAU05Mic {
+		t.Fatal("expected explicit AutoSelectAU05Mic=true preserved after Normalize()")
+	}
+
+	// Legacy config.json missing autoSelectAU05Mic inherits false on Store.Load().
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	legacy := `{"version":1,"ptt":{"enabled":true,"triggerKeys":["right_opt"]}}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if loaded.PTT.AutoSelectAU05Mic {
+		t.Fatal("expected legacy config to inherit AutoSelectAU05Mic=false")
+	}
+
+	// Explicit true round-trips through Save()/Load().
+	loaded.PTT.AutoSelectAU05Mic = true
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save AutoSelectAU05Mic=true: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load AutoSelectAU05Mic=true: %v", err)
+	}
+	if !reloaded.PTT.AutoSelectAU05Mic {
+		t.Fatal("expected AutoSelectAU05Mic=true persisted across Save()/Load()")
+	}
+}

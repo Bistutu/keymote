@@ -104,6 +104,10 @@ func (e *ActionEngine) beginPendingPTTSession(
 	activateWait := e.pttActivateWait
 
 	// Step 2: 登记 pending 会话，使并发松键可立即感知并取消。
+	maxHold := time.Duration(pttCfg.MaxHoldSec) * time.Second
+	if maxHold <= 0 {
+		maxHold = time.Duration(config.DefaultPTTMaxHoldSec) * time.Second
+	}
 	pttCtx, cancelFn := context.WithCancel(ctx)
 	token := e.seq.Add(1)
 	sess := &activePTTSession{
@@ -112,6 +116,8 @@ func (e *ActionEngine) beginPendingPTTSession(
 		triggerKeys:   append([]string(nil), pttCfg.TriggerKeys...),
 		autoSend:      pttCfg.AutoSendOnRelease,
 		autoSendDelay: time.Duration(pttCfg.AutoSendDelayMs) * time.Millisecond,
+		releaseDelay:  time.Duration(pttCfg.ReleaseDelayMs) * time.Millisecond,
+		maxHold:       maxHold,
 		startedAt:     e.nowFn(),
 		cancelFn:      cancelFn,
 		token:         token,
@@ -334,24 +340,93 @@ func (e *ActionEngine) activatePTTTargetIfNeeded(pttCtx context.Context, adapter
 	return primaryBundleID
 }
 
-// preparePTTInputAndIME 按配置执行可选的 3 级输入框聚焦与输入法切换，并返回活动详情标签。
+// effectivePTTFocusTimeout 返回有效的输入框聚焦超时时长，未配置或非正值时回退默认值。
+func (e *ActionEngine) effectivePTTFocusTimeout() time.Duration {
+	e.mu.RLock()
+	timeout := e.pttFocusTimeout
+	e.mu.RUnlock()
+	if timeout <= 0 {
+		return defaultPTTFocusTimeout
+	}
+	return timeout
+}
+
+// CancelPendingPTT 仅取消尚未进入按住状态的待激活 PTT 会话，绝不影响已按住会话及其释放尾延迟。
+func (e *ActionEngine) CancelPendingPTT(control au05.ControlID) bool {
+	// Step 1: 在互斥锁内校验会话仍处于 pending 状态并原子标记为已取消。
+	e.mu.Lock()
+	sess := e.activePTT
+	if sess == nil || sess.control != control || sess.held || sess.canceled {
+		e.mu.Unlock()
+		return false
+	}
+	sess.canceled = true
+	cancelFn := sess.cancelFn
+	e.mu.Unlock()
+
+	// Step 2: 在锁外调用上下文取消函数，立即打断慢聚焦或输入源稳定等待。
+	if cancelFn != nil {
+		cancelFn()
+	}
+	return true
+}
+
+// preparePTTInputAndIME 按配置执行带超时的输入框聚焦与输入法切换，并返回活动详情标签。
 func (e *ActionEngine) preparePTTInputAndIME(pttCtx context.Context, pttCfg config.PTTConfig, plan pttTargetPlan) []string {
-	// Step 1: 依次执行可选输入框聚焦与输入法切换。
+	// Step 1: 使用独立子超时执行输入框聚焦，聚焦超时不中止主 PTT 上下文与后续按键触发。
 	var details []string
 	if plan.allowAutoFocusInput {
-		focusRes, _ := e.exec.FocusInputBox(pttCtx, plan.primaryBundleID, plan.focusHint)
+		focusCtx, focusCancel := context.WithTimeout(pttCtx, e.effectivePTTFocusTimeout())
+		focusRes, focusErr := e.exec.FocusInputBox(focusCtx, plan.primaryBundleID, plan.focusHint)
+		timedOut := errors.Is(focusErr, context.DeadlineExceeded) || focusCtx.Err() == context.DeadlineExceeded
+		focusCancel()
 		if focusRes.Method != "" {
 			details = append(details, "聚焦:"+focusRes.Method)
+		} else if timedOut {
+			details = append(details, "聚焦:超时跳过")
 		}
 	}
+	// Step 2: 按需切换输入法，仅在实际发生切换且配置了稳定等待时短暂等待。
 	if pttCfg.SwitchInputSource && strings.TrimSpace(pttCfg.InputSourceID) != "" {
-		if err := e.exec.SelectInputSource(pttCtx, pttCfg.InputSourceID); err != nil {
-			details = append(details, "输入法切换跳过")
-		} else {
-			details = append(details, "输入法:"+pttCfg.InputSourceID)
+		if detail := e.switchPTTInputSource(pttCtx, pttCfg); detail != "" {
+			details = append(details, detail)
 		}
 	}
 	return details
+}
+
+// switchPTTInputSource 执行输入法切换，并在发生真实切换且配置了 settle 时间时短暂等待系统生效。
+func (e *ActionEngine) switchPTTInputSource(pttCtx context.Context, pttCfg config.PTTConfig) string {
+	// Step 1: 优先调用支持变更检测的接口，避免已是目标输入法时无谓等待。
+	var (
+		changed bool
+		err     error
+	)
+	if detector, ok := e.exec.(macos.InputSourceChangeDetector); ok {
+		changed, err = detector.SelectInputSourceIfNeeded(pttCtx, pttCfg.InputSourceID)
+	} else {
+		err = e.exec.SelectInputSource(pttCtx, pttCfg.InputSourceID)
+		changed = err == nil
+	}
+	if err != nil {
+		return "输入法切换跳过"
+	}
+
+	// Step 2: 仅在实际切换且配置了正值 settle 时长时等待，并响应上游取消。
+	if changed && pttCfg.InputSourceSettleMs > 0 {
+		timer := time.NewTimer(time.Duration(pttCfg.InputSourceSettleMs) * time.Millisecond)
+		select {
+		case <-pttCtx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
+	}
+	return "输入法:" + pttCfg.InputSourceID
 }
 
 // commitPTTHoldSession 提交按住状态、启动最长按住看门狗并处理并发松键补偿释放。
@@ -370,6 +445,15 @@ func (e *ActionEngine) commitPTTHoldSession(
 
 	e.mu.Lock()
 	if e.activePTT != sess || sess.canceled {
+		if sess.watchdog != nil {
+			sess.watchdog.Stop()
+			sess.watchdog = nil
+		}
+		if sess.releaseTimer != nil {
+			sess.releaseTimer.Stop()
+			sess.releaseTimer = nil
+		}
+		sess.releasing = false
 		if e.activePTT == sess {
 			e.activePTT = nil
 		}
@@ -385,6 +469,7 @@ func (e *ActionEngine) commitPTTHoldSession(
 	sess.targetID = entry.TargetID
 	sess.targetName = entry.TargetName
 	sess.targetBundleID = primaryBundleID
+	sess.maxHold = maxHold
 	sess.held = true
 	token := sess.token
 	sess.watchdog = time.AfterFunc(maxHold, func() {
@@ -419,10 +504,75 @@ func (e *ActionEngine) isSessionCanceled(sess *activePTTSession) bool {
 	return e.activePTT != sess || sess.canceled
 }
 
-// releasePTTSession 释放活跃 PTT 会话，在真正按住并成功松键时触发一次语音统计回调（Bug #1）。
+// resumePTTFromReleaseTailLocked 在持锁状态下取消释放尾定时器并无缝恢复按住状态与看门狗。
+func (e *ActionEngine) resumePTTFromReleaseTailLocked(sess *activePTTSession, control au05.ControlID) {
+	// Step 1: 停止释放尾定时器并递增代数，阻止已竞态触发的旧回调误释放会话。
+	if sess.releaseTimer != nil {
+		sess.releaseTimer.Stop()
+		sess.releaseTimer = nil
+	}
+	sess.releasing = false
+	sess.releaseGen++
+
+	// Step 2: 重置最长按住看门狗并恢复手势抑制状态。
+	if sess.watchdog != nil {
+		sess.watchdog.Stop()
+		sess.watchdog = nil
+	}
+	maxHold := sess.maxHold
+	if maxHold <= 0 {
+		maxHold = time.Duration(config.DefaultPTTMaxHoldSec) * time.Second
+	}
+	token := sess.token
+	sess.watchdog = time.AfterFunc(maxHold, func() {
+		e.releasePTTSession(context.Background(), token, "watchdog_timeout", false)
+	})
+	e.heldPTTControls[control] = true
+	e.suppressGesture[control] = true
+	delete(e.longSuppressed, control)
+}
+
+// schedulePTTReleaseTailLocked 在持锁状态下启动或重置释放尾延迟定时器。
+func (e *ActionEngine) schedulePTTReleaseTailLocked(sess *activePTTSession, allowAutoSend bool) {
+	// Step 1: 标记进入释放尾窗口、递增代数并替换旧定时器。
+	sess.releasing = true
+	sess.releaseGen++
+	token := sess.token
+	gen := sess.releaseGen
+	if sess.releaseTimer != nil {
+		sess.releaseTimer.Stop()
+		sess.releaseTimer = nil
+	}
+	sess.releaseTimer = time.AfterFunc(sess.releaseDelay, func() {
+		e.finalizePTTSessionInternal(token, gen, true, "key_up", allowAutoSend)
+	})
+}
+
+// releasePTTSession 释放活跃 PTT 会话；正常松键且配置了尾延迟时先进入可取消的释放尾窗口。
 func (e *ActionEngine) releasePTTSession(_ context.Context, token uint64, reason string, allowAutoSend bool) *ActivityEntry {
-	// Step 1: 加锁摘除活跃会话并停止看门狗。
-	sess, wasHeld, layerIdx, ledHook, pttHook := e.detachActivePTTSession(token, allowAutoSend)
+	// Step 1: 仅对正常松键且已进入按住状态的会话应用释放尾延迟，安全释放与超时立即执行。
+	if reason == "key_up" {
+		e.mu.Lock()
+		sess := e.activePTT
+		if sess != nil && (token == 0 || sess.token == token) && sess.held && !sess.canceled && sess.releaseDelay > 0 {
+			e.schedulePTTReleaseTailLocked(sess, allowAutoSend)
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Unlock()
+	}
+	return e.finalizePTTSession(token, reason, allowAutoSend)
+}
+
+// finalizePTTSession 立即执行 PTT 会话摘除、修饰键释放、UI 复位及释放后自动发送。
+func (e *ActionEngine) finalizePTTSession(token uint64, reason string, allowAutoSend bool) *ActivityEntry {
+	return e.finalizePTTSessionInternal(token, 0, false, reason, allowAutoSend)
+}
+
+// finalizePTTSessionInternal 执行实际的 PTT 释放逻辑，可选校验释放尾代数以防竞态误释放。
+func (e *ActionEngine) finalizePTTSessionInternal(token, releaseGen uint64, checkReleaseGen bool, reason string, allowAutoSend bool) *ActivityEntry {
+	// Step 1: 加锁摘除活跃会话并停止看门狗与释放尾定时器。
+	sess, wasHeld, layerIdx, ledHook, pttHook := e.detachActivePTTSession(token, allowAutoSend, checkReleaseGen, releaseGen)
 	if sess == nil {
 		return nil
 	}
@@ -461,7 +611,7 @@ func (e *ActionEngine) releasePTTSession(_ context.Context, token uint64, reason
 		return &entry
 	}
 
-	// Step 3: 使用不可取消后台上下文释放修饰键，立即复位 LED/UI，并按需调度自动发送。
+	// Step 3: 使用不可取消后台上下文释放修饰键，立即复位 LED/UI，并在实际释放后再调度自动发送。
 	var releaseErr error
 	if e.exec != nil {
 		releaseErr = e.exec.HoldKeyUp(context.Background(), sess.triggerKeys)
@@ -493,8 +643,10 @@ func (e *ActionEngine) releasePTTSession(_ context.Context, token uint64, reason
 func (e *ActionEngine) detachActivePTTSession(
 	token uint64,
 	allowAutoSend bool,
+	checkReleaseGen bool,
+	releaseGen uint64,
 ) (*activePTTSession, bool, int, func(au05.LEDMode), func(bool)) {
-	// Step 1: 匹配会话令牌并重置活跃槽位与看门狗。
+	// Step 1: 匹配会话令牌（及可选释放尾代数）并重置活跃槽位与全部定时器。
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -502,12 +654,20 @@ func (e *ActionEngine) detachActivePTTSession(
 	if sess == nil || (token != 0 && sess.token != token) {
 		return nil, false, 0, nil, nil
 	}
+	if checkReleaseGen && (!sess.releasing || sess.releaseGen != releaseGen) {
+		return nil, false, 0, nil, nil
+	}
 	sess.canceled = true
 	wasHeld := sess.held
 	sess.held = false
+	sess.releasing = false
 	if sess.watchdog != nil {
 		sess.watchdog.Stop()
 		sess.watchdog = nil
+	}
+	if sess.releaseTimer != nil {
+		sess.releaseTimer.Stop()
+		sess.releaseTimer = nil
 	}
 	e.activePTT = nil
 	if !allowAutoSend {

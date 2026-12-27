@@ -6,14 +6,18 @@ import "strings"
 func DefaultPTTConfig() PTTConfig {
 	// Step 1: 组装默认右 Option 按住说话配置与超时保护参数。
 	return PTTConfig{
-		Enabled:           true,
-		TriggerKeys:       []string{"right_opt"},
-		AutoFocusInput:    true,
-		AutoSendOnRelease: false,
-		AutoSendDelayMs:   DefaultPTTDelayMs,
-		SwitchInputSource: false,
-		InputSourceID:     DefaultDoubaoSourceID,
-		MaxHoldSec:        DefaultPTTMaxHoldSec,
+		Enabled:             true,
+		TriggerKeys:         []string{"right_opt"},
+		AutoFocusInput:      true,
+		AutoSendOnRelease:   false,
+		AutoSendDelayMs:     DefaultPTTDelayMs,
+		ReleaseDelayMs:      DefaultPTTReleaseDelayMs,
+		InputSourceSettleMs: DefaultPTTInputSourceSettleMs,
+		SwitchInputSource:   false,
+		InputSourceID:       DefaultDoubaoSourceID,
+		MicWarmupEnabled:    true,
+		AutoSelectAU05Mic:   false,
+		MaxHoldSec:          DefaultPTTMaxHoldSec,
 	}
 }
 

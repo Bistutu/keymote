@@ -175,6 +175,12 @@ func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
 
+	ptt := eng.PTTConfig()
+	ptt.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+
 	// Opt into AutoJumpOnKey to verify legacy auto-activate -> FocusInputBox -> HoldKeyDown flow.
 	eng.SyncAutoJumpOnKey(true)
 	// Default Layer 0 Key 1 is push_to_talk with Right Option.
@@ -241,6 +247,8 @@ func TestActionEnginePTTAutoSendDoubaoSwitchAndSafetyRelease(t *testing.T) {
 	ptt.AutoFocusInput = true
 	ptt.AutoSendOnRelease = true
 	ptt.AutoSendDelayMs = 1 // fast for test
+	ptt.ReleaseDelayMs = 0
+	ptt.InputSourceSettleMs = 0
 	ptt.SwitchInputSource = true
 	ptt.InputSourceID = config.DefaultDoubaoSourceID
 	if err := eng.UpdatePTTConfig(ptt); err != nil {
@@ -561,6 +569,11 @@ func TestRound2AConfigPersisterSingleOwner(t *testing.T) {
 func TestRound2APTTLayerSwitchSuppressStaleAndCancelAutoSend(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	pttInit := eng.PTTConfig()
+	pttInit.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(pttInit); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	_ = mgr.SetLockedTarget("antigravity")
 
@@ -719,6 +732,11 @@ func TestRound2AJSONLTornWriteTruncationNonLifecycleAndDeepCopy(t *testing.T) {
 func TestRound2CPTTFailureDisconnectAutoSendCancelAndRequireProcess(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	pttInit := eng.PTTConfig()
+	pttInit.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(pttInit); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
 	_ = mgr.SetLockedTarget("antigravity")
 
@@ -1235,6 +1253,11 @@ func TestScrollStepNaturalScrollAndShortcutOverrides(t *testing.T) {
 func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	pttInit := eng.PTTConfig()
+	pttInit.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(pttInit); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 
 	// Default RoutingAutoFollow + AutoJumpOnKey=false keeps Global Foreground Mode with zero window hijacking.
 
@@ -1343,6 +1366,11 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 func TestPhase2BugFixesCountedCallbackDisabledFrontmostStudioPTTAndFocusOverride(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	pttInit := eng.PTTConfig()
+	pttInit.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(pttInit); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 
 	// Bug #1: SetActionCountedCallback fires ONCE per completed user action (ptt_stop held&ok, regular ok);
 	// NEVER on ptt_start, hook activity, or failed actions!
@@ -1469,6 +1497,11 @@ func TestPhase2BugFixesCountedCallbackDisabledFrontmostStudioPTTAndFocusOverride
 func TestWorkBuddyFullEngineDispatchCycleAndPTT(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	pttInit := eng.PTTConfig()
+	pttInit.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(pttInit); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 	mock.Running["com.tencent.workbuddy.mac"] = true
 	mock.Running["com.google.Chrome"] = true
 
@@ -1657,4 +1690,382 @@ func TestFocusToggleLiveFrontmostPreviousAppAndFullScreenEscape(t *testing.T) {
 			t.Fatalf("(d) must not activate Keymote when HideApp succeeded: %+v", mockD.RecordedCalls())
 		}
 	}
+}
+
+// focusAndIMEHookMockExecutor 允许测试注入慢聚焦、输入源变更检测与回调拦截。
+type focusAndIMEHookMockExecutor struct {
+	*macos.MockExecutor
+	focusFn  func(ctx context.Context, bundleID string, hint []string) (macos.FocusInputResult, error)
+	imeFn    func(ctx context.Context, sourceID string) (bool, error)
+	holdDown func(keys []string)
+	holdUp   func(keys []string)
+}
+
+// FocusInputBox 将聚焦调用转发至可注入测试钩子。
+func (m *focusAndIMEHookMockExecutor) FocusInputBox(ctx context.Context, bundleID string, hint []string) (macos.FocusInputResult, error) {
+	if m.focusFn != nil {
+		return m.focusFn(ctx, bundleID, hint)
+	}
+	return m.MockExecutor.FocusInputBox(ctx, bundleID, hint)
+}
+
+// SelectInputSourceIfNeeded 实现 InputSourceChangeDetector 以验证智能输入法稳定等待。
+func (m *focusAndIMEHookMockExecutor) SelectInputSourceIfNeeded(ctx context.Context, sourceID string) (bool, error) {
+	if m.imeFn != nil {
+		return m.imeFn(ctx, sourceID)
+	}
+	err := m.MockExecutor.SelectInputSource(ctx, sourceID)
+	return err == nil, err
+}
+
+// HoldKeyDown 在记录调用后触发可选观察回调。
+func (m *focusAndIMEHookMockExecutor) HoldKeyDown(ctx context.Context, keys []string) error {
+	err := m.MockExecutor.HoldKeyDown(ctx, keys)
+	if err == nil && m.holdDown != nil {
+		m.holdDown(keys)
+	}
+	return err
+}
+
+// HoldKeyUp 在记录调用后触发可选观察回调。
+func (m *focusAndIMEHookMockExecutor) HoldKeyUp(ctx context.Context, keys []string) error {
+	err := m.MockExecutor.HoldKeyUp(ctx, keys)
+	if err == nil && m.holdUp != nil {
+		m.holdUp(keys)
+	}
+	return err
+}
+
+// setupHookedPTTEngine 构建带可注入聚焦/输入法执行器的测试引擎。
+func setupHookedPTTEngine(t *testing.T) (*ActionEngine, *focusAndIMEHookMockExecutor) {
+	t.Helper()
+	// Step 1: 创建基础 mock、目标管理器与 Antigravity 适配器。
+	base := macos.NewMockExecutor()
+	base.Running["com.google.antigravity"] = true
+	base.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	hookMock := &focusAndIMEHookMockExecutor{MockExecutor: base}
+
+	cfg := config.DefaultConfig()
+	mgr := targets.NewTargetManager(nil, hookMock)
+	mgr.Register(NewAntigravityAdapter(hookMock, &AntigravityOptions{BrainDir: t.TempDir(), ActivationDelay: 0}))
+	mgr.RegisterBuiltinPresets()
+	mgr.ApplyConfig(cfg)
+
+	// Step 2: 初始化引擎并禁用额外激活等待。
+	eng := NewActionEngine(cfg, nil, mgr, hookMock)
+	eng.pttActivateWait = 0
+	return eng, hookMock
+}
+
+// countMethodCalls 统计 MockExecutor 中指定方法名的调用次数。
+func countMethodCalls(calls []macos.RecordedCall, method string) int {
+	n := 0
+	for _, c := range calls {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+// waitForMethodCalls 在限定时间内轮询等待指定方法达到期望调用次数。
+func waitForMethodCalls(t *testing.T, mock *macos.MockExecutor, method string, want int, timeout time.Duration) {
+	t.Helper()
+	// Step 1: 以短步长轮询已记录调用直至满足条件或超时。
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if countMethodCalls(mock.RecordedCalls(), method) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s count >= %d (got %d)", method, want, countMethodCalls(mock.RecordedCalls(), method))
+}
+
+// TestPTTDefaultReleaseTailAndSettleValues 验证默认配置包含尾延迟 320ms 与输入法稳定等待 35ms。
+func TestPTTDefaultReleaseTailAndSettleValues(t *testing.T) {
+	// Step 1: 检查默认 PTT 配置字段值。
+	cfg := config.DefaultConfig()
+	if cfg.PTT.ReleaseDelayMs != 320 {
+		t.Fatalf("Default ReleaseDelayMs = %d, want 320", cfg.PTT.ReleaseDelayMs)
+	}
+	if cfg.PTT.InputSourceSettleMs != 35 {
+		t.Fatalf("Default InputSourceSettleMs = %d, want 35", cfg.PTT.InputSourceSettleMs)
+	}
+}
+
+// TestPTTReleaseTailHoldsAndFiresAutoSendAfterKeyUp 验证释放尾期间保持按住，并在实际 HoldKeyUp 后才发送回车。
+func TestPTTReleaseTailHoldsAndFiresAutoSendAfterKeyUp(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	// Step 1: 配置短释放尾延迟与释放后自动发送，记录 PTT 状态回调序列。
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	_ = mgr.SetLockedTarget("antigravity")
+	ptt := eng.PTTConfig()
+	ptt.ReleaseDelayMs = 80
+	ptt.AutoSendOnRelease = true
+	ptt.AutoSendDelayMs = 15
+	if err := eng.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+	var hookMu = make(chan bool, 4)
+	eng.SetPTTStateCallback(func(active bool) { hookMu <- active })
+
+	// Step 2: 按下后松开，校验尾窗内 PTTActive 仍为 true 且尚未触发 HoldKeyUp / SendShortcut。
+	if start := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown}); start == nil || !start.OK {
+		t.Fatalf("startPTT failed: %+v", start)
+	}
+	if stop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp}); stop != nil {
+		t.Fatalf("expected nil immediate stop during release tail, got %+v", stop)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if !eng.PTTActive() {
+		t.Fatal("expected PTTActive() == true during release tail")
+	}
+	if n := countMethodCalls(mock.RecordedCalls(), "HoldKeyUp"); n != 0 {
+		t.Fatalf("HoldKeyUp fired prematurely during tail: %d", n)
+	}
+	if n := countMethodCalls(mock.RecordedCalls(), "SendShortcut"); n != 0 {
+		t.Fatalf("SendShortcut fired prematurely during tail: %d", n)
+	}
+
+	// Step 3: 等待尾延迟及自动发送完成，验证调用顺序与单对 true/false 回调。
+	waitForMethodCalls(t, mock, "SendShortcut", 1, 350*time.Millisecond)
+	if eng.PTTActive() {
+		t.Fatal("expected PTTActive() == false after release tail completed")
+	}
+	assertMethodOrder(t, mock.RecordedCalls(), "HoldKeyDown", "HoldKeyUp", "SendShortcut")
+	assertLastShortcut(t, mock, []string{"return"})
+	close(hookMu)
+	var states []bool
+	for s := range hookMu {
+		states = append(states, s)
+	}
+	if len(states) != 2 || !states[0] || states[1] {
+		t.Fatalf("expected pttHook [true false], got %v", states)
+	}
+}
+
+// TestPTTSeamlessRePressDuringReleaseTail 验证尾窗内续按可取消待释放定时器且不产生按键抖动。
+func TestPTTSeamlessRePressDuringReleaseTail(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	// Step 1: 启用 90ms 释放尾延迟并启动首次按住说话。
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	_ = mgr.SetLockedTarget("antigravity")
+	ptt := eng.PTTConfig()
+	ptt.ReleaseDelayMs = 90
+	if err := eng.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+
+	// Step 2: 在尾窗内再次按下同一按键，等待超过首段尾窗时长后验证无额外按下或提前释放。
+	time.Sleep(30 * time.Millisecond)
+	if re := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown}); re != nil {
+		t.Fatalf("expected seamless re-press swallow, got %+v", re)
+	}
+	time.Sleep(110 * time.Millisecond)
+	if !eng.PTTActive() {
+		t.Fatal("expected PTT to stay active after re-press during tail")
+	}
+	if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyDown"); got != 1 {
+		t.Fatalf("expected exactly 1 HoldKeyDown, got %d", got)
+	}
+	if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyUp"); got != 0 {
+		t.Fatalf("expected 0 premature HoldKeyUp during continued hold, got %d", got)
+	}
+
+	// Step 3: 第二次松键并等待尾窗结束，验证仅执行一次最终 HoldKeyUp。
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	time.Sleep(25 * time.Millisecond)
+	if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyUp"); got != 0 {
+		t.Fatalf("expected tail delay after second release, got %d HoldKeyUp", got)
+	}
+	waitForMethodCalls(t, mock, "HoldKeyUp", 1, 250*time.Millisecond)
+	if eng.PTTActive() {
+		t.Fatal("expected PTTActive() == false after second tail expired")
+	}
+	if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyDown"); got != 1 {
+		t.Fatalf("expected total HoldKeyDown == 1, got %d", got)
+	}
+}
+
+// TestPTTSafetyPathsBypassReleaseTailImmediately 验证全部安全释放路径均绕过尾延迟且不自动发送。
+func TestPTTSafetyPathsBypassReleaseTailImmediately(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(t *testing.T, eng *ActionEngine)
+		wantUp  int
+	}{
+		{name: "ReleaseActivePTT", trigger: func(_ *testing.T, eng *ActionEngine) { eng.ReleaseActivePTT(context.Background()) }, wantUp: 1},
+		{name: "SetActiveLayer", trigger: func(t *testing.T, eng *ActionEngine) {
+			if err := eng.SetActiveLayer(1); err != nil {
+				t.Fatalf("SetActiveLayer: %v", err)
+			}
+		}, wantUp: 1},
+		{name: "DisablePTTConfig", trigger: func(t *testing.T, eng *ActionEngine) {
+			p := eng.PTTConfig()
+			p.Enabled = false
+			if err := eng.UpdatePTTConfig(p); err != nil {
+				t.Fatalf("UpdatePTTConfig: %v", err)
+			}
+		}, wantUp: 1},
+		{name: "WatchdogTimeout", trigger: func(_ *testing.T, eng *ActionEngine) {
+			eng.mu.RLock()
+			tok := eng.activePTT.token
+			eng.mu.RUnlock()
+			eng.releasePTTSession(context.Background(), tok, "watchdog_timeout", false)
+		}, wantUp: 1},
+		{name: "StartPTTOnOtherKey", trigger: func(_ *testing.T, eng *ActionEngine) {
+			_ = eng.startPTT(context.Background(), "hardware", au05.ControlKey2, "")
+		}, wantUp: 1},
+	}
+
+	// Step 1: 逐一在释放尾激活期间触发安全路径，断言 0ms 立即释放且不发送回车。
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, mgr, mock := setupTestEngine(t)
+			mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+			_ = mgr.SetLockedTarget("antigravity")
+			ptt := eng.PTTConfig()
+			ptt.ReleaseDelayMs = 500
+			ptt.AutoSendOnRelease = true
+			ptt.AutoSendDelayMs = 1
+			_ = eng.UpdatePTTConfig(ptt)
+
+			_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+			_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+			mock.ResetCalls()
+			tc.trigger(t, eng)
+			if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyUp"); got != tc.wantUp {
+				t.Fatalf("%s: expected immediate HoldKeyUp=%d, got %d", tc.name, tc.wantUp, got)
+			}
+			time.Sleep(25 * time.Millisecond)
+			if got := countMethodCalls(mock.RecordedCalls(), "SendShortcut"); got != 0 {
+				t.Fatalf("%s: safety release must not trigger AutoSend, got %d", tc.name, got)
+			}
+			eng.ReleaseActivePTT(context.Background())
+		})
+	}
+}
+
+// TestPTTCancelPendingAbortsSlowFocusAndProtectsHeldSession 验证待激活取消可打断慢聚焦且不影响已按住会话。
+func TestPTTCancelPendingAbortsSlowFocusAndProtectsHeldSession(t *testing.T) {
+	eng, hookMock := setupHookedPTTEngine(t)
+	eng.pttFocusTimeout = 2 * time.Second
+	enteredFocus := make(chan struct{}, 1)
+	// Step 1: 阻塞 FocusInputBox 直至上下文被 CancelPendingPTT 取消。
+	hookMock.focusFn = func(ctx context.Context, _ string, _ []string) (macos.FocusInputResult, error) {
+		enteredFocus <- struct{}{}
+		<-ctx.Done()
+		return macos.FocusInputResult{}, ctx.Err()
+	}
+
+	done := make(chan *ActivityEntry, 1)
+	go func() {
+		done <- eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	}()
+	<-enteredFocus
+	if !eng.CancelPendingPTT(au05.ControlKey1) {
+		t.Fatal("expected CancelPendingPTT to return true while FocusInputBox is pending")
+	}
+	entry := <-done
+	if entry == nil || !strings.Contains(entry.Message, "取消") && !strings.Contains(entry.Message, "松开") {
+		t.Fatalf("expected cancellation message, got %+v", entry)
+	}
+	if got := countMethodCalls(hookMock.RecordedCalls(), "HoldKeyDown"); got != 0 {
+		t.Fatalf("expected 0 HoldKeyDown after CancelPendingPTT, got %d", got)
+	}
+	if got := countMethodCalls(hookMock.RecordedCalls(), "HoldKeyUp"); got != 0 {
+		t.Fatalf("expected 0 HoldKeyUp after CancelPendingPTT, got %d", got)
+	}
+
+	// Step 2: 会话已进入按住状态后，CancelPendingPTT 必须返回 false 且不释放按键。
+	hookMock.focusFn = nil
+	_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if eng.CancelPendingPTT(au05.ControlKey1) {
+		t.Fatal("expected CancelPendingPTT to return false for already-held session")
+	}
+	if !eng.PTTActive() {
+		t.Fatal("expected held PTT session to stay active")
+	}
+	eng.ReleaseActivePTT(context.Background())
+}
+
+// TestPTTInputSourceSettleOnlyWhenChanged 验证输入法仅在实际切换时等待 InputSourceSettleMs。
+func TestPTTInputSourceSettleOnlyWhenChanged(t *testing.T) {
+	cases := []struct {
+		name    string
+		changed bool
+		wantMin time.Duration
+		wantMax time.Duration
+	}{
+		{name: "ChangedWaitsSettle", changed: true, wantMin: 55 * time.Millisecond, wantMax: 500 * time.Millisecond},
+		{name: "UnchangedSkipsWait", changed: false, wantMin: 0, wantMax: 45 * time.Millisecond},
+	}
+
+	// Step 1: 分别模拟 changed=true 与 changed=false，测量 HoldKeyDown 启动耗时。
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, hookMock := setupHookedPTTEngine(t)
+			hookMock.imeFn = func(_ context.Context, _ string) (bool, error) { return tc.changed, nil }
+			ptt := eng.PTTConfig()
+			ptt.AutoFocusInput = false
+			ptt.SwitchInputSource = true
+			ptt.InputSourceID = config.DefaultDoubaoSourceID
+			ptt.InputSourceSettleMs = 70
+			ptt.ReleaseDelayMs = 0
+			if err := eng.UpdatePTTConfig(ptt); err != nil {
+				t.Fatalf("UpdatePTTConfig: %v", err)
+			}
+
+			start := time.Now()
+			entry := eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+			elapsed := time.Since(start)
+			if entry == nil || !entry.OK {
+				t.Fatalf("startPTT failed: %+v", entry)
+			}
+			if elapsed < tc.wantMin || elapsed > tc.wantMax {
+				t.Fatalf("%s: elapsed=%v, want [%v, %v]", tc.name, elapsed, tc.wantMin, tc.wantMax)
+			}
+			_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+		})
+	}
+}
+
+// TestPTTFocusTimeoutDoesNotAbortHoldKeyDown 验证聚焦超时会干净跳过并继续触发 HoldKeyDown。
+func TestPTTFocusTimeoutDoesNotAbortHoldKeyDown(t *testing.T) {
+	eng, hookMock := setupHookedPTTEngine(t)
+	eng.pttFocusTimeout = 40 * time.Millisecond
+	ptt := eng.PTTConfig()
+	ptt.AutoFocusInput = true
+	ptt.ReleaseDelayMs = 0
+	if err := eng.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+	// Step 1: 模拟慢速 FocusInputBox 超出聚焦超时时间。
+	hookMock.focusFn = func(ctx context.Context, _ string, _ []string) (macos.FocusInputResult, error) {
+		<-ctx.Done()
+		return macos.FocusInputResult{}, ctx.Err()
+	}
+
+	// Step 2: 启动 PTT 后应在聚焦超时后继续成功执行 HoldKeyDown。
+	start := time.Now()
+	entry := eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	elapsed := time.Since(start)
+	if entry == nil || !entry.OK || !eng.PTTActive() {
+		t.Fatalf("expected PTT to succeed despite focus timeout, got %+v active=%v", entry, eng.PTTActive())
+	}
+	if !strings.Contains(entry.Message, "聚焦:超时跳过") {
+		t.Fatalf("expected timeout detail in message, got %q", entry.Message)
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("focus timeout waited too long: %v", elapsed)
+	}
+	if got := countMethodCalls(hookMock.RecordedCalls(), "HoldKeyDown"); got != 1 {
+		t.Fatalf("expected HoldKeyDown == 1 after focus timeout, got %d", got)
+	}
+	_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 }

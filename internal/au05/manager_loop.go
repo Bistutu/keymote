@@ -517,18 +517,9 @@ func (m *Manager) applySettingsReplyLocked(op OpKey, pt [PlaintextSize]byte) {
 	}
 }
 
-// onRecognizedInput 处理手势识别器产出的事件，先同步按下高亮态再扇出给输入订阅者。
+// onRecognizedInput 处理手势识别器产出的事件，优先扇出给输入订阅者，再同步按下高亮态并广播 UI 状态。
 func (m *Manager) onRecognizedInput(ev InputEvent) {
-	// Step 1: 按下或抬起边沿时刷新 PressedControls 并广播 UI 高亮。
-	if ev.Gesture == GestureDown || ev.Gesture == GestureUp {
-		m.mu.Lock()
-		m.state.PressedControls = m.recognizer.PressedControls()
-		m.state.UpdatedAt = time.Now()
-		m.mu.Unlock()
-		m.emitState()
-	}
-
-	// Step 2: 拷贝订阅列表并在锁外顺序投递输入事件。
+	// Step 1: 优先拷贝输入订阅者列表并在锁外顺序投递，确保动作触发零延迟。
 	m.mu.Lock()
 	subs := make([]func(InputEvent), 0, len(m.inputSubs))
 	for _, fn := range m.inputSubs {
@@ -537,6 +528,15 @@ func (m *Manager) onRecognizedInput(ev InputEvent) {
 	m.mu.Unlock()
 	for _, fn := range subs {
 		fn(ev)
+	}
+
+	// Step 2: 按下或抬起边沿时刷新 PressedControls 并广播 UI 高亮。
+	if ev.Gesture == GestureDown || ev.Gesture == GestureUp {
+		m.mu.Lock()
+		m.state.PressedControls = m.recognizer.PressedControls()
+		m.state.UpdatedAt = time.Now()
+		m.mu.Unlock()
+		m.emitState()
 	}
 }
 

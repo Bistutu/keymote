@@ -63,6 +63,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		HookServerRunning:   hookRunning,
 		PTT:                 s.actionEngine.PTTConfig(),
 		PTTActive:           s.actionEngine.PTTActive(),
+		AudioInput:          s.getAudioInputStatus(false),
 		Permissions:         perms,
 		Device:              deviceSnap,
 		Layers:              layerViews,

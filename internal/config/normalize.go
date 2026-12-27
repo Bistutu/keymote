@@ -20,11 +20,21 @@ func (p *PTTConfig) Normalize() {
 	}
 	p.TriggerKeys = cleanKeys
 
-	// Step 2: 钳制松开自动发送延迟、输入法 ID 与最长按住保护时间。
+	// Step 2: 钳制松开自动发送延迟、松开尾部延迟、输入源稳定等待、输入法 ID 与最长按住保护时间。
 	if p.AutoSendDelayMs <= 0 {
 		p.AutoSendDelayMs = DefaultPTTDelayMs
 	} else if p.AutoSendDelayMs > 5000 {
 		p.AutoSendDelayMs = 5000
+	}
+	if p.ReleaseDelayMs < 0 {
+		p.ReleaseDelayMs = 0
+	} else if p.ReleaseDelayMs > MaxPTTReleaseDelayMs {
+		p.ReleaseDelayMs = MaxPTTReleaseDelayMs
+	}
+	if p.InputSourceSettleMs < 0 {
+		p.InputSourceSettleMs = 0
+	} else if p.InputSourceSettleMs > MaxPTTInputSourceSettleMs {
+		p.InputSourceSettleMs = MaxPTTInputSourceSettleMs
 	}
 	p.InputSourceID = strings.TrimSpace(p.InputSourceID)
 	if p.InputSourceID == "" {

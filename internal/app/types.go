@@ -13,6 +13,7 @@ import (
 
 const (
 	hookStatusCacheTTL      = 30 * time.Second
+	audioInputCacheTTL      = 3 * time.Second
 	inputQueueDepth         = 64
 	maxCoalescedRotarySteps = 6
 )
@@ -163,6 +164,17 @@ type UsageStats struct {
 	HourlyActivity []int `json:"hourlyActivity"`
 }
 
+// AudioInputStatus 描述当前系统默认麦克风与 AU05 2.4GHz 接收器麦克风状态。
+type AudioInputStatus struct {
+	HasInput         bool   `json:"hasInput"`
+	DefaultName      string `json:"defaultName,omitempty"`
+	DefaultTransport string `json:"defaultTransport,omitempty"`
+	AU05Detected     bool   `json:"au05Detected"`
+	AU05IsDefault    bool   `json:"au05IsDefault"`
+	AU05DeviceName   string `json:"au05DeviceName,omitempty"`
+	WarmupActive     bool   `json:"warmupActive"`
+}
+
 // StudioState 是同步到 Keymote 前端的顶层完整状态快照。
 type StudioState struct {
 	Revision            uint64                 `json:"revision"`
@@ -189,6 +201,7 @@ type StudioState struct {
 	HookServerRunning   bool                   `json:"hookServerRunning"`
 	PTT                 config.PTTConfig       `json:"ptt"`
 	PTTActive           bool                   `json:"pttActive"`
+	AudioInput          *AudioInputStatus      `json:"audioInput,omitempty"`
 	Permissions         macos.PermissionStatus `json:"permissions"`
 	Device              DeviceSnapshot         `json:"device"`
 	Layers              []LayerView            `json:"layers"`
