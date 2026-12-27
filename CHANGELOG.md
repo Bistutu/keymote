@@ -4,6 +4,19 @@ All notable changes to **Keymote** (formerly Vibe Key Studio) will be documented
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4] - 2026-12-27
+
+### Added & Changed
+
+- **「按键与旋钮」极简重构、8 套内置场景融合与「追加发送 (`append_send`)」**：
+  - 删除独立的「场景配方」侧栏页（`RecipesView.vue`），左侧栏精简为 4 项（`首页`、`按键与旋钮`、`AI 应用`、`使用统计`）。
+  - 新增居中 Meso 弹窗「选择场景方案（`ScenePickerModal.vue`）」，提供 `内置 (8)` / `我的` 分段切换与 2 列 Bento 卡片布局，支持一键切换、保存当前、重命名、删除及 JSON 导入导出；新增 2 套内置场景：`沉浸阅读 · 长对话`（`deep_reading_focus`）与 `终端调试 · 高效流`（`terminal_workflow`）。
+  - 重构 `DeviceStudioView.vue` 为更克制的单栏顶部控制条（场景触发胶囊 + 图层切换 + `···` 菜单）、精简左舱键位说明（移除底部冗长实时事件滚条）与单行「实机测试」操作条，确保 `780×550` / `880×620` / `1080×760` 全视口浅深色零竖向滚动条与零文案截断。
+  - 新增动作 `append_send`（「追加发送（二次确认）」），无条件发送 `return` → `120ms` → `return` 双回车序列，绕过 `waiting_approval` → `opt+return` 分流；`classic_three_layer` 第 1 层 K2 默认双击绑定为 `append_send`，键帽副标题与预览提示精简为「双击追加」。
+- **AU05 2.4GHz 语音防截断与防麦克风劫持优化 (PR #7)**：
+  - 新增可配置的松开延后时间（`releaseDelayMs`）、输入法切换稳定等待（`inputSourceSettleMs`）与 AU05 2.4GHz 接收器音频通道预热（`micWarmupEnabled`），消除语音开头吞字与收尾截断。
+  - 新增跨平台音频预热实现（`darwin_audio.go` / `audio_other.go`）、防麦克风劫持守卫与对应 `SettingsView.vue` 设置项。
+
 ## [0.5.3] - 2026-12-27
 
 ### Added & Changed

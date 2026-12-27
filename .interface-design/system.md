@@ -30,38 +30,36 @@
 │  ● ● ●            🔔 ◧   ┌────────────────────────────────────────┐ │
 │ ───────────────────────  │  < >  ⌂ 首页                       ··· │ │
 │  [ ⌂  首页            ]  │                                        │ │
-│    ✨  场景配方           │             🌙 晚上好                  │ │
-│    📊  使用统计           │                                        │ │
-│                          │            ┌──────────┐                │ │
-│  设备                    │            │ VIBE KEY │                │ │
-│    🎛  AU05 Vibe Key 87% │            │   ||||   │                │ │
+│    🎛  按键与旋钮     87% │             🌙 晚上好                  │ │
+│    ▦  AI 应用        6/6 │                                        │ │
+│    📊  使用统计           │            ┌──────────┐                │ │
+│                          │            │ VIBE KEY │                │ │
+│                          │            │   ||||   │                │ │
 │                          │            │   ( ○ )  │                │ │
-│  AI 应用              +  │            │   [🎤]   │                │ │
-│    ●  Antigravity     🔒 │            │   [✓]   │                │ │
-│    ●  Codex              │            │   [✕]   │                │ │
-│    ●  T3 Code            │            └──────────┘                │ │
-│    ●  Cursor             │          AU05 Vibe Key · 87%           │ │
-│    ...                   │                                        │ │
-│ ───────────────────────  │   ┌─────────── Bento Cards ──────────┐ │ │
-│  ● Vibe Key        ⚙  ?  │   └──────────────────────────────────┘ │ │
+│                          │            │   [🎤]   │                │ │
+│                          │            │   [✓]   │                │ │
+│                          │            │   [✕]   │                │ │
+│                          │            └──────────┘                │ │
+│                          │          AU05 Vibe Key · 87%           │ │
+│                          │                                        │ │
+│                          │   ┌─────────── Bento Cards ──────────┐ │ │
+│ ───────────────────────  │   └──────────────────────────────────┘ │ │
+│  ● Keymote         ⚙  ?  │                                        │ │
 └──────────────────────────┴────────────────────────────────────────┘─┘
    Sidebar: 208px (#F3F3F5)      Floating Sheet: flex-1, m-2 ml-0,
    Collapsible via ◧             rounded-[14px], #FFFFFF / #141416
 ```
 
 ### 2.1 Left Sidebar (`208px`, Collapsible via `◧`)
-- **Top `44px` Drag Strip (`--app-region: drag`)**: Left `72px` empty for native traffic lights (`X:16, Y:16`); right-aligned monochrome Permission Bell (tiny amber dot ONLY if `!permissions.accessibility`) + Sidebar Collapse button (`◧`).
-- **Main Mode Navigation**:
-  - Primary items (`32px` height, `rounded-[8px]`, `13px`, calm monochrome `#E4E4E7` light / `#2C2C2E` dark active pill — ZERO colored sidebar highlights):
-    - `首页` (`tab-home`)
-    - `场景配方` (`tab-recipes`)
-    - `使用统计` (`tab-stats`)
-  - Section `设备` (`11.5px` `#86868B`):
-    - `AU05 Vibe Key` (`nav-device-au05`, right-aligned muted `tabular-nums` status: `87%` / `模拟` / `未连接`).
-  - Section `AI 应用` (with right-aligned `+` custom app button):
-    - Lists built-in + custom AI targets with subtle `6px` status dot and lock glyph when locked.
-    - **STRICT PRODUCT RULE**: Clicking ANY app in `AI 应用` **ONLY navigates to `AI 应用 › <App>` inside the right sheet** — **NEVER calls `focusTarget()` / NEVER pops open external Mac windows!**
-  - **Bottom Pinned Bar (`44px`, hairline top divider)**: Brand icon + `Vibe Key` (`13.5px` semibold) on left; monochrome `⚙` Settings toggle (`open-settings-btn`) + `?` Self-Check trigger on right.
+- **Top `44px` Drag Strip (`--app-region: drag`)**: Left `74px` empty for native traffic lights (`X:16, Y:16`); right-aligned monochrome Activity Bell + Sidebar Collapse button (`◧`).
+- **Main Mode Navigation (Clean 4-Item Primary IA)**:
+  - Primary items (`34px` height, `rounded-[8px]`, `14px`, calm monochrome `--p-picked` active pill — ZERO colored sidebar highlights):
+    - `首页` (`nav-home`)
+    - `按键与旋钮` (`nav-device`, right-aligned muted `tabular-nums` status: `87%` / `模拟 92%` / `未连接`)
+    - `AI 应用` (`nav-apps`, right-aligned muted `tabular-nums` enabled count `6/6`)
+    - `使用统计` (`nav-stats`)
+  - **STRICT PRODUCT RULE**: Clicking ANY app in `AI 应用` **ONLY navigates to `AI 应用 › <App>` inside the right sheet** — **NEVER calls `focusTarget()` / NEVER pops open external Mac windows!**
+  - **Bottom Pinned Bar (`50px`, hairline top divider)**: Brand icon + `Keymote` (`14px` semibold) & version on left; monochrome `⚙` Settings toggle (`open-settings-btn`) + `?` Help trigger (`open-selfcheck-btn`) on right.
 - **Settings Mode Sidebar** (smooth transition when `⚙` clicked):
   - Top `← 返回` row + borderless `#E6E6EA` (`#2C2C2E` dark) rounded search bar (`搜索设置...`).
   - Monochrome rows (`32px`, `rounded-[8px]`): `通用`, `语音输入`, `设备`, `AI 集成`, `权限`, `数据`, `关于`.
@@ -203,14 +201,14 @@ Directly calibrated to `https://meso.ac/`'s embedded native macOS design system 
      - Active AI App card (`Antigravity · 状态` + `自动跟随` `#007AFF` toggle).
      - **今日点按** wide card: bold `tabular-nums` total + 24-slot `#007AFF` hourly bar chart.
      - 2-column bottom row: **语音输入** (`#AF52DE` 24-slot bar chart) + **电池 / 连接** (animated `#34C759` SVG circular ring).
-2. **`设备 › AU05 Vibe Key` (`DeviceStudioView.vue`)**:
-   - Clean Layer segmented pill (`助手` | `切换` | `工作区`) + `恢复默认`.
-   - Left: Interactive CNC AU05 (`98×316px`) + floating virtual preview capsule underneath (**100% virtual preview on click/hold/scroll — ZERO OS actions!**). Clicking K1/K2/K3/Knob selects it smoothly.
-   - Right: Borderless Meso `#F6F6F7` grouped rows editing the selected control (Key 1 PTT / Key 2 / Key 3 / Knob) + one quiet explicit `实机测试` row at the bottom.
-3. **`场景配方` (`RecipesView.vue`)**: Layer 1/2/3 presets + visual Smart Context flow (`等待审批 → 批准/拒绝`, `运行中 → 停止`, `空闲 → 发送/新建`).
+2. **`按键与旋钮 › AU05 Vibe Key` (`DeviceStudioView.vue` + `ScenePickerModal.vue`)**:
+   - Unified single calm top control bar: Scene Trigger Pill (`studio-scene-trigger` — opens centered `ScenePickerModal`) + hairline vertical divider + Layer/Mode segmented control (`layer-switcher`) on left; recording badge (only when PTT active) + quiet `···` overflow menu (`studio-more-btn`: `保存当前方案` / `导入方案 JSON` / `导出当前方案` / `恢复当前层默认`) on right.
+   - Left Hardware Plinth (`AU05 预览`): Interactive CNC AU05 + simplified 4-row callout strip (Knob with `↺ ↻` + K1–K3 with ONLY `PTT` badge when PTT, primary label, and optional double-press hint like `双击追加` / `双击取消`) + single calm `28px` footer slot crossfading between clickable quiet mode-switch caption (`layer-switch-hint`) and concise never-truncated preview pill (`deck-virtual-preview`). **100% virtual preview on click/hold/scroll — ZERO OS actions!**
+   - Right Keymap Inspector: Single header row with `[旋钮 | K1 | K2 | K3]` segmented bar + quiet `✓ 已保存` whisper when just saved; primary borderless Meso grouped settings card; sleek single-row `实机测试` bar (`min-h-[42px]`) with compact non-wrapping action buttons on one horizontal line.
+   - **`ScenePickerModal.vue`**: Centered Meso dialog (`max-w-[520px]`, `rounded-[14px]`, `--p-elevated`, `--p-dialog-shadow`) featuring `内置 (N)` / `我的 (N)` segmented tabs, airy 2-column Bento grid of all 8 curated built-in scenes (`经典默认`, `K3 切模式`, `K3 双模`, `代码审查`, `语音优先`, `多 AI 指挥`, `沉浸阅读`, `终端高效`) plus user custom scenes & dashed `+ 保存当前方案` / `导入 JSON` tiles, per-card `···` action popover (Escape closes popover before modal), and concise smart-context footer legend + quick import/save actions.
+3. **`AI 应用` (`AppsView.vue` & `AppProfileView.vue`)**: List of built-in + custom AI targets and dedicated Meso grouped page for the selected AI app (`锁定此应用` switch, 1-click `状态同步 Hook` switch, shortcut map, edit/delete for custom apps, and an explicit optional `前往窗口` button — NEVER triggered by clicking the sidebar!).
 4. **`使用统计` (`StatsView.vue`)**: Daily counters + clean human-readable Activity Log (`清空` pill).
-5. **`AI 应用 › <App>` (`AppProfileView.vue`)**: Dedicated Meso grouped page for the selected AI app (`锁定此应用` switch, 1-click `状态同步 Hook` switch, shortcut map, edit/delete for custom apps, and an explicit optional `前往窗口` button — NEVER triggered by clicking the sidebar!).
-6. **`设置` (`SettingsView.vue`)**: Sub-pages `通用` (`关闭时隐藏程序坞图标`, `切层浮层提示`, `外观模式: 自动/浅色/深色`, `窗口样式: 素白/玻璃/通透`, `减少动效`), `语音输入`, `设备`, `AI 集成`, `权限`, `数据`, `关于` (`v0.3.0`).
+5. **`设置` (`SettingsView.vue`)**: Sub-pages `通用` (`关闭时隐藏程序坞图标`, `切层浮层提示`, `外观模式: 自动/浅色/深色`, `窗口样式: 素白/玻璃/通透`, `减少动效`), `语音输入`, `设备`, `AI 集成`, `权限`, `数据`, `关于`.
 
 ---
 

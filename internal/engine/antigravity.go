@@ -117,6 +117,13 @@ func defaultAntigravityProfileSpec() config.ProfileSpec {
 			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"ctrl", "m"}},
 			string(targets.ActionDictation):      {Type: "dictation"},
 			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
+			string(targets.ActionAppendSend): {
+				Type: "sequence",
+				Steps: []config.ActionSpec{
+					{Type: "shortcut", Keys: []string{"return"}, DelayMs: 120},
+					{Type: "shortcut", Keys: []string{"return"}},
+				},
+			},
 			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"opt", "return"}},
 			string(targets.ActionReject):         {Type: "shortcut", Keys: []string{"escape"}},
 			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
@@ -462,6 +469,31 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 		return a.exec.TriggerDictation(ctx)
 	case "activate":
 		return a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName)
+	case "sequence":
+		for i, step := range spec.Steps {
+			switch strings.ToLower(strings.TrimSpace(step.Type)) {
+			case "shortcut":
+				if err := a.exec.SendShortcut(ctx, step.Keys); err != nil {
+					return fmt.Errorf("antigravity: sequence step %d: %w", i, err)
+				}
+			default:
+				return fmt.Errorf("antigravity: unsupported sequence step type %q", step.Type)
+			}
+			delayMs := step.DelayMs
+			if delayMs > config.MaxActionDelayMs {
+				delayMs = config.MaxActionDelayMs
+			}
+			if delayMs > 0 {
+				t := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				case <-t.C:
+				}
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("antigravity: unsupported action spec type %q", spec.Type)
 	}

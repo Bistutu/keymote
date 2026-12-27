@@ -13,6 +13,8 @@ const (
 	PresetVibeCodingReview    = "vibe_coding_review"
 	PresetVoiceDictationFirst = "voice_dictation_first"
 	PresetMultiAgentCommander = "multi_agent_commander"
+	PresetDeepReadingFocus    = "deep_reading_focus"
+	PresetTerminalWorkflow    = "terminal_workflow"
 	PresetCustom              = "custom"
 
 	DefaultKeymapPresetID = PresetClassicThreeLayer
@@ -41,9 +43,9 @@ type KeymapPreset struct {
 	Layers      []LayerConfig `json:"layers"`
 }
 
-// BuiltinKeymapPresets 返回全部 6 套内置键位预设方案的深拷贝列表（经典默认排在首位）。
+// BuiltinKeymapPresets 返回全部 8 套内置键位预设方案的深拷贝列表（经典默认排在首位）。
 func BuiltinKeymapPresets() []KeymapPreset {
-	// Step 1: 依次组装 6 套差异化场景内置预设（默认经典、K3 三档/双模、审查审批、语音优先、多 AI 指挥台）。
+	// Step 1: 依次组装 8 套差异化场景内置预设（默认经典、K3 三档/双模、审查审批、语音优先、多 AI 指挥台、沉浸阅读、终端调试）。
 	return []KeymapPreset{
 		{
 			ID:          PresetClassicThreeLayer,
@@ -99,6 +101,24 @@ func BuiltinKeymapPresets() []KeymapPreset {
 			Builtin:     true,
 			Layers:      multiAgentCommanderLayers(),
 		},
+		{
+			ID:          PresetDeepReadingFocus,
+			Name:        "沉浸阅读 · 长对话",
+			Description: "面向长文精读与多会话跳转：默认旋钮上下滚屏、K2 单击发送/双击追加确认，一键切入会话跳转层",
+			Summary:     "K1 语音 · K2 发送/双击追加 · K3 侧边栏/双击 Diff · 2档精读与会话跳转",
+			Category:    "reading",
+			Builtin:     true,
+			Layers:      deepReadingFocusLayers(),
+		},
+		{
+			ID:          PresetTerminalWorkflow,
+			Name:        "终端调试 · 高效流",
+			Description: "面向终端联调与高频指令确认：旋钮按压直开终端，K2 单击发送/双击追加确认，一键切入会话调度层",
+			Summary:     "旋钮终端 · K1 语音 · K2 发送/双击追加 · K3 终端/双击命令面板（2档）",
+			Category:    "terminal",
+			Builtin:     true,
+			Layers:      terminalWorkflowLayers(),
+		},
 	}
 }
 
@@ -122,7 +142,7 @@ func KeymapPresetCatalog() []KeymapPresetInfo {
 	return KeymapPresetCatalogWithCustom(nil)
 }
 
-// KeymapPresetCatalogWithCustom 将 6 套内置预设与用户保存的自定义预设合并为前端展示目录。
+// KeymapPresetCatalogWithCustom 将 8 套内置预设与用户保存的自定义预设合并为前端展示目录。
 func KeymapPresetCatalogWithCustom(customPresets []KeymapPreset) []KeymapPresetInfo {
 	// Step 1: 先按固定策划顺序输出全部内置预设。
 	builtins := BuiltinKeymapPresets()
@@ -191,7 +211,7 @@ func PresetLayers(presetID string) ([]LayerConfig, bool) {
 
 // DetectKeymapPreset 通过比对功能键位绑定识别当前图层所属内置或自定义预设，未命中时返回 custom。
 func DetectKeymapPreset(layers []LayerConfig, customSets ...[]KeymapPreset) string {
-	// Step 1: 优先按策划顺序匹配 6 套内置预设。
+	// Step 1: 优先按策划顺序匹配 8 套内置预设。
 	for _, p := range BuiltinKeymapPresets() {
 		if layersMatchPreset(layers, p.Layers) {
 			return p.ID
@@ -290,7 +310,7 @@ func classicThreeLayerLayers() []LayerConfig {
 			Description: "自动跟随当前或锁定的 AI 编程助手，一键语音、审批确认、打断与滚动",
 			Keys: []KeySlotConfig{
 				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
-				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "none", Long: "focus"},
+				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "append_send", Long: "focus"},
 				{Label: "取消 / 新建", Mode: KeyModeTapHold, Short: "smart_cancel", Double: "none", Long: "new_chat"},
 			},
 			Knob: KnobConfig{
@@ -455,6 +475,88 @@ func multiAgentCommanderLayers() []LayerConfig {
 				CCW:         "scroll_up",
 				Press:       "focus",
 				DoublePress: "next_session",
+				LongPress:   "next_layer",
+			},
+		},
+	}
+}
+
+// deepReadingFocusLayers 构建「沉浸阅读 · 长对话」两档键位层（长文精读 ⇄ 会话跳转）。
+func deepReadingFocusLayers() []LayerConfig {
+	// Step 1: 组装面向长对话阅读、追加发送与多会话跳转的两档图层。
+	return []LayerConfig{
+		{
+			ID:          "deep-read",
+			Name:        "长文精读",
+			Description: "旋转旋钮上下滚屏浏览长对话；K2 单击发送/双击追加发送/长按新建；K3 切换侧边栏/双击 Diff/长按切层",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "append_send", Long: "new_chat"},
+				{Label: "侧边栏 / Diff", Mode: KeyModeTapHold, Short: "toggle_sidebar", Double: "toggle_diff", Long: "next_layer"},
+			},
+			Knob: KnobConfig{
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "toggle_sidebar",
+				LongPress:   "next_layer",
+			},
+		},
+		{
+			ID:          "read-jump",
+			Name:        "会话跳转",
+			Description: "旋转切换上/下会话，旋钮按压切应用、双击快捷切换；K2 单击发送/双击追加发送；K3 切回精读",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "append_send", Long: "new_chat"},
+				{Label: "切回精读", Mode: KeyModeTapHold, Short: "next_layer", Double: "prev_layer", Long: "toggle_sidebar"},
+			},
+			Knob: KnobConfig{
+				CW:          "next_session",
+				CCW:         "prev_session",
+				Press:       "focus",
+				DoublePress: "quick_switcher",
+				LongPress:   "next_layer",
+			},
+		},
+	}
+}
+
+// terminalWorkflowLayers 构建「终端调试 · 高效流」两档键位层（开发调试 ⇄ 会话调度）。
+func terminalWorkflowLayers() []LayerConfig {
+	// Step 1: 组装面向终端联调、命令面板与会话调度的两档图层。
+	return []LayerConfig{
+		{
+			ID:          "term-debug",
+			Name:        "开发调试",
+			Description: "旋转上下滚屏，旋钮按压直开终端、双击命令面板；K2 单击发送/双击追加发送/长按切模式；K3 终端/双击命令面板/长按 Diff",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "append_send", Long: "toggle_mode"},
+				{Label: "终端 / 命令面板", Mode: KeyModeTapHold, Short: "toggle_terminal", Double: "command_palette", Long: "toggle_diff"},
+			},
+			Knob: KnobConfig{
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "toggle_terminal",
+				DoublePress: "command_palette",
+				LongPress:   "next_layer",
+			},
+		},
+		{
+			ID:          "term-sessions",
+			Name:        "会话调度",
+			Description: "旋转切换上/下会话，旋钮按压切应用、双击快捷切换；K2 单击发送/双击追加发送；K3 切回调试",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "确认 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "append_send", Long: "new_chat"},
+				{Label: "切回调试", Mode: KeyModeTapHold, Short: "next_layer", Double: "prev_layer", Long: "toggle_terminal"},
+			},
+			Knob: KnobConfig{
+				CW:          "next_session",
+				CCW:         "prev_session",
+				Press:       "focus",
+				DoublePress: "quick_switcher",
 				LongPress:   "next_layer",
 			},
 		},

@@ -21,6 +21,8 @@ export type KeymapPresetID =
   | "vibe_coding_review"
   | "voice_dictation_first"
   | "multi_agent_commander"
+  | "deep_reading_focus"
+  | "terminal_workflow"
   | "custom";
 
 export interface KeymapPresetInfo {
@@ -48,6 +50,7 @@ export type ActionID =
   | "voice_toggle"
   | "dictation"
   | "send"
+  | "append_send"
   | "stop"
   | "approve"
   | "reject"
@@ -342,6 +345,7 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
   { id: "approve", label: "批准工具/权限", shortLabel: "批准", category: "对话", description: "批准当前 Agent 的待确认操作" },
   { id: "reject", label: "拒绝工具/权限", shortLabel: "拒绝", category: "对话", description: "拒绝当前待确认操作" },
   { id: "send", label: "发送消息", shortLabel: "发送", category: "对话", description: "提交当前提示词 (Return)" },
+  { id: "append_send", label: "追加发送（二次确认）", shortLabel: "追加发送", category: "对话", description: "连续发送两次回车，在 AI 运行中或追加模式下直接确认并追加消息" },
   { id: "stop", label: "停止生成", shortLabel: "停止", category: "对话", description: "中断正在进行的 Agent 输出" },
   { id: "new_chat", label: "新建会话", shortLabel: "新建会话", category: "对话", description: "在当前目标应用中创建新的对话线程" },
   { id: "focus", label: "显示 / 切回目标应用", shortLabel: "显示 / 切回", category: "导航", description: "按一下显示目标应用窗口，已在前台时再按一下切回上一个应用" },

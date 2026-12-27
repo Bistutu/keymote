@@ -16,6 +16,8 @@ import {
   formatSidebarBattery,
   formatTriggerKeys,
   formatVirtualPreview,
+  getPresetShortName,
+  getPresetTagline,
   getTimeGreeting,
   resolveKeyPreviewClient,
   resolveLayerPreviews,
@@ -116,6 +118,23 @@ describe("studioHelpers", () => {
     assert.equal(approvePreview.sublabel, "双击拒绝");
     assert.equal(approvePreview.actionId, "approve");
     assert.equal(approvePreview.tone, "warning");
+
+    const appendSlot = {
+      label: "确认 / 发送",
+      mode: "tap_hold" as const,
+      short: "smart_confirm" as const,
+      double: "append_send" as const,
+      long: "focus" as const,
+    };
+    const idleAppend = resolveKeyPreviewClient(appendSlot, "idle", defaultPTT, false);
+    assert.equal(idleAppend.label, "发送消息");
+    assert.equal(idleAppend.sublabel, "双击追加");
+    assert.equal(idleAppend.actionId, "send");
+    const approveAppend = resolveKeyPreviewClient(appendSlot, "waiting_approval", defaultPTT, false);
+    assert.equal(approveAppend.label, "批准操作");
+    assert.equal(approveAppend.sublabel, "双击追加");
+    assert.equal(approveAppend.actionId, "approve");
+    assert.equal(approveAppend.tone, "warning");
 
     const cancelSlot = { label: "停止/取消", mode: "tap_hold" as const, short: "smart_cancel" as const, long: "new_chat" as const };
     assert.equal(resolveKeyPreviewClient(cancelSlot, "idle", defaultPTT, false).actionId, "stop");
@@ -253,52 +272,59 @@ describe("studioHelpers", () => {
   });
 
   it("formats virtual hardware preview feedback cleanly without raw codes", () => {
-    assert.equal(
-      formatVirtualPreview({
-        kind: "ptt_hold",
-        label: "按住说话",
-        targetName: "Antigravity",
-        triggerKeys: ["right_opt"],
-      }),
-      "预览 · 按住将触发豆包语音（右 Option）"
-    );
-    assert.equal(
-      formatVirtualPreview({
-        kind: "key_short",
-        label: "发送消息",
-        targetName: "Antigravity",
-      }),
-      "预览 · 短按将对 Antigravity 执行「发送消息」"
-    );
-    assert.equal(
-      formatVirtualPreview({
-        kind: "knob_cw",
-        label: "下滚",
-      }),
-      "预览 · 顺时针旋转将执行「下滚」"
-    );
-    assert.equal(
-      formatVirtualPreview({
-        kind: "knob_double",
-        label: "下一会话",
-        targetName: "Codex",
-      }),
-      "预览 · 双击旋钮将对 Codex 执行「下一会话」"
-    );
-    assert.equal(
-      formatVirtualPreview({
-        kind: "key_double",
-        label: "新建会话",
-        targetName: "Antigravity",
-      }),
-      "预览 · 按两次将对 Antigravity 执行「新建会话」"
-    );
+    const ptt = formatVirtualPreview({
+      kind: "ptt_hold",
+      label: "按住说话",
+      targetName: "Antigravity",
+      triggerKeys: ["right_opt"],
+    });
+    assert.equal(ptt, "预览 · 按住豆包语音（右 Option）");
+    assert.ok(ptt.length <= 24, `expected concise ptt preview, got (${ptt.length}): ${ptt}`);
+
+    const keyShort = formatVirtualPreview({
+      kind: "key_short",
+      label: "发送消息",
+      targetName: "Antigravity",
+    });
+    assert.equal(keyShort, "预览 · 短按 → 发送消息");
+    assert.ok(keyShort.length <= 18, `expected concise key_short preview, got (${keyShort.length}): ${keyShort}`);
+
+    const knobCw = formatVirtualPreview({
+      kind: "knob_cw",
+      label: "下滚",
+    });
+    assert.equal(knobCw, "预览 · 顺转 → 下滚");
+    assert.ok(knobCw.length <= 18, `expected concise knob_cw preview, got (${knobCw.length}): ${knobCw}`);
+
+    const knobDouble = formatVirtualPreview({
+      kind: "knob_double",
+      label: "下一会话",
+      targetName: "Codex",
+    });
+    assert.equal(knobDouble, "预览 · 按两次旋钮 → 下一会话");
+    assert.ok(knobDouble.length <= 20, `expected concise knob_double preview, got (${knobDouble.length}): ${knobDouble}`);
+
+    const keyDouble = formatVirtualPreview({
+      kind: "key_double",
+      label: "追加发送",
+      targetName: "Antigravity",
+    });
+    assert.equal(keyDouble, "预览 · 按两次 → 追加发送");
+    assert.ok(keyDouble.length <= 20, `expected concise key_double preview, got (${keyDouble.length}): ${keyDouble}`);
+
     assert.equal(
       formatVirtualPreview({
         kind: "knob_double",
         label: "",
       }),
-      "预览 · 旋钮双击已关闭（单按零延迟）"
+      "预览 · 旋钮双击已关闭"
+    );
+    assert.equal(
+      formatVirtualPreview({
+        kind: "key_double",
+        label: "",
+      }),
+      "预览 · 按两次未启用"
     );
   });
 
@@ -381,6 +407,16 @@ describe("studioHelpers", () => {
     assert.deepEqual(
       classicScenarios.map((s) => s.mapping),
       ["K2 批准 · K3 拒绝", "K2 发送 · K3 停止", "K2 发送 · K3 取消"]
+    );
+    const defaultAppendScenarios = buildSmartScenarios(createDefaultLayers()[0]);
+    assert.deepEqual(
+      defaultAppendScenarios.map((s) => s.mapping),
+      ["K2 批准 / 双击追加 · K3 拒绝", "K2 发送 / 双击追加 · K3 停止", "K2 发送 / 双击追加 · K3 取消"]
+    );
+    const readingScenarios = buildSmartScenarios(createPresetLayers("deep_reading_focus")[0]);
+    assert.deepEqual(
+      readingScenarios.map((s) => s.mapping),
+      ["K2 单击批准 · 双击追加", "K2 单击发送 · 双击追加", "K2 单击发送 · 双击追加"]
     );
 
     const unboundLayer: LayerConfig = {
@@ -486,19 +522,54 @@ describe("studioHelpers", () => {
     );
   });
 
-  it("preserves classic_three_layer default and exposes all 6 curated built-in presets", () => {
+  it("preserves classic_three_layer default with append_send and exposes all 8 curated built-in presets", () => {
     const initial = createInitialMockState();
     assert.equal(initial.keymapPreset, "classic_three_layer");
-    assert.equal(BUILTIN_KEYMAP_PRESETS.length, 6);
+    assert.equal(BUILTIN_KEYMAP_PRESETS.length, 8);
+    assert.deepEqual(
+      BUILTIN_KEYMAP_PRESETS.map((p) => p.id),
+      [
+        "classic_three_layer",
+        "k3_mode_switch",
+        "k3_dual_mode",
+        "vibe_coding_review",
+        "voice_dictation_first",
+        "multi_agent_commander",
+        "deep_reading_focus",
+        "terminal_workflow",
+      ]
+    );
     assert.equal(BUILTIN_KEYMAP_PRESETS[0]?.id, "classic_three_layer");
     assert.equal(BUILTIN_KEYMAP_PRESETS[0]?.isDefault, true);
-    assert.equal(createDefaultLayers().length, 3);
-    assert.equal(describeLayerSwitchHint(createDefaultLayers()[0]).label, "长按旋钮切模式");
+    const defaultLayers = createDefaultLayers();
+    assert.equal(defaultLayers.length, 3);
+    assert.equal(defaultLayers[0]?.keys[1]?.double, "append_send");
+    assert.equal(describeLayerSwitchHint(defaultLayers[0]).label, "长按旋钮切模式");
     assert.equal(describeLayerSwitchHint(createPresetLayers("k3_mode_switch")[0]).label, "按 K3 切模式");
     assert.equal(createPresetLayers("k3_dual_mode").length, 2);
     assert.equal(createPresetLayers("vibe_coding_review").length, 2);
     assert.equal(createPresetLayers("voice_dictation_first").length, 2);
     assert.equal(createPresetLayers("multi_agent_commander").length, 2);
+
+    const readingLayers = createPresetLayers("deep_reading_focus");
+    assert.equal(readingLayers.length, 2);
+    assert.equal(readingLayers[0]?.id, "deep-read");
+    assert.equal(readingLayers[1]?.id, "read-jump");
+    assert.equal(readingLayers[0]?.keys[1]?.double, "append_send");
+    assert.equal(readingLayers[1]?.keys[1]?.double, "append_send");
+
+    const terminalLayers = createPresetLayers("terminal_workflow");
+    assert.equal(terminalLayers.length, 2);
+    assert.equal(terminalLayers[0]?.id, "term-debug");
+    assert.equal(terminalLayers[1]?.id, "term-sessions");
+    assert.equal(terminalLayers[0]?.keys[1]?.double, "append_send");
+    assert.equal(terminalLayers[0]?.knob.press, "toggle_terminal");
+    assert.equal(terminalLayers[1]?.keys[1]?.double, "append_send");
+
+    for (const preset of BUILTIN_KEYMAP_PRESETS) {
+      assert.ok(getPresetShortName(preset).length > 0 && getPresetShortName(preset).length <= 8);
+      assert.ok(getPresetTagline(preset).length > 0);
+    }
   });
 
   it("exposes PTT timing defaults and preserves explicit zero via MockBridge.updatePTTConfig", async () => {

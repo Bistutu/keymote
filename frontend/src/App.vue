@@ -7,7 +7,6 @@ import DeviceStudioView from "./components/DeviceStudioView.vue";
 import HomeView from "./components/HomeView.vue";
 import PermissionGuideModal from "./components/PermissionGuideModal.vue";
 import PresetTransferModal, { type PresetModalMode } from "./components/PresetTransferModal.vue";
-import RecipesView from "./components/RecipesView.vue";
 import SettingsView, { type SettingsSection } from "./components/SettingsView.vue";
 import StatsView from "./components/StatsView.vue";
 import { studioBridge as bridge } from "./lib/bridge";
@@ -33,7 +32,6 @@ type AppRoute =
   | { kind: "device" }
   | { kind: "apps" }
   | { kind: "app"; appId: string }
-  | { kind: "recipes" }
   | { kind: "stats" }
   | { kind: "settings"; section: SettingsSection };
 
@@ -445,7 +443,6 @@ const breadcrumbText = computed(() => {
   if (r.kind === "device") return "按键与旋钮 › AU05 Vibe Key";
   if (r.kind === "apps") return "AI 应用";
   if (r.kind === "app") return `AI 应用 › ${selectedAppTarget.value?.name ?? r.appId}`;
-  if (r.kind === "recipes") return "场景配方";
   if (r.kind === "stats") return "使用统计";
   const label = settingsNavItems.find((s) => s.id === r.section)?.label ?? "通用";
   return `设置 › ${label}`;
@@ -831,10 +828,10 @@ function onHelpWindowResize() {
         </nav>
       </template>
 
-      <!-- SIDEBAR MODE B: Airy 5-Item Main Workspace Sidebar -->
+      <!-- SIDEBAR MODE B: Airy 4-Item Main Workspace Sidebar -->
       <template v-else>
         <div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2.5 pb-2">
-          <!-- 5 Clean Primary Navigation Items -->
+          <!-- 4 Clean Primary Navigation Items -->
           <nav class="space-y-1 pt-0.5" aria-label="主导航">
             <button
               type="button"
@@ -872,7 +869,7 @@ function onHelpWindowResize() {
               </span>
               <span
                 data-testid="sidebar-battery"
-                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[11.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ sidebarBattery }}
               </span>
@@ -897,29 +894,10 @@ function onHelpWindowResize() {
               <span
                 v-if="enabledAppsCountText"
                 data-testid="sidebar-apps-count"
-                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[11.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ enabledAppsCountText }}
               </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="nav-recipes"
-              class="meso-nav-item"
-              :class="currentRoute.kind === 'recipes' ? 'is-active' : ''"
-              @click="navigateTo({ kind: 'recipes' })"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2.5 5.2L8 2.5l5.5 2.7L8 8 2.5 5.2zM2.5 8.3L8 11l5.5-2.7M2.5 11.2L8 13.8l5.5-2.6"
-                  stroke="currentColor"
-                  stroke-width="1.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span>场景配方</span>
             </button>
 
             <button
@@ -973,7 +951,7 @@ function onHelpWindowResize() {
                 data-testid="sidebar-version"
                 class="font-mono text-[11px] text-[var(--p-text-3)] tabular-nums"
               >
-                v{{ state?.appVersion ?? "0.5.3" }}
+                v{{ state?.appVersion ?? "0.5.4" }}
               </div>
             </div>
           </div>
@@ -1164,8 +1142,11 @@ function onHelpWindowResize() {
             :state="state"
             :active-target="activeTarget"
             @select-layer="runMutation(() => bridge.setActiveLayer($event))"
-            @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
-            @open-save-preset="openSavePresetModal(null)"
+            @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换场景方案')"
+            @open-save-preset="openSavePresetModal($event)"
+            @open-import-preset="openImportPresetModal"
+            @export-preset="(id, title) => onExportPreset(id, title)"
+            @delete-preset="onDeleteCustomPreset"
             @reset-layer="runMutation(() => bridge.resetLayer($event), '已恢复当前层默认键位')"
             @update-layer="runMutation(() => bridge.updateLayer($event))"
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
@@ -1218,20 +1199,6 @@ function onHelpWindowResize() {
             @uninstall-hook="runMutation(() => bridge.uninstallHook($event), '已卸载状态 Hook')"
             @edit-custom="openEditCustomModal"
             @delete-custom="onDeleteCustomProfile"
-          />
-
-          <RecipesView
-            v-else-if="currentRoute.kind === 'recipes'"
-            key="recipes"
-            :state="state"
-            :active-target="activeTarget"
-            @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
-            @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
-            @open-save-preset="openSavePresetModal($event)"
-            @open-import-preset="openImportPresetModal"
-            @export-preset="(id, title) => onExportPreset(id, title)"
-            @delete-preset="onDeleteCustomPreset"
-            @open-device="navigateTo({ kind: 'device' })"
           />
 
           <StatsView

@@ -971,8 +971,8 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	eng.SetDoublePressSyncCallback(func(ctrl au05.ControlID, enabled bool) {
 		syncState[ctrl] = enabled
 	})
-	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || syncState[au05.ControlKey2] || syncState[au05.ControlKey3] {
-		t.Fatalf("expected only knob double-press enabled by default (classic preset), got %+v", syncState)
+	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || !syncState[au05.ControlKey2] || syncState[au05.ControlKey3] {
+		t.Fatalf("expected knob and K2 (append_send) double-press enabled by default (classic preset), got %+v", syncState)
 	}
 
 	// Layer 0 Knob DoublePress -> next_session (opt+down on Antigravity).
@@ -1688,6 +1688,114 @@ func TestFocusToggleLiveFrontmostPreviousAppAndFullScreenEscape(t *testing.T) {
 	for _, c := range mockD.RecordedCalls() {
 		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "dev.keymote.app" {
 			t.Fatalf("(d) must not activate Keymote when HideApp succeeded: %+v", mockD.RecordedCalls())
+		}
+	}
+}
+
+func TestActionAppendSendBypassesWaitingApprovalAcrossAllPaths(t *testing.T) {
+	ctx := context.Background()
+
+	countReturns := func(mock *macos.MockExecutor) int {
+		n := 0
+		for _, c := range mock.RecordedCalls() {
+			if c.Method == "SendShortcut" {
+				if keys, ok := c.Args[0].([]string); ok && len(keys) == 1 && keys[0] == "return" {
+					n++
+				} else {
+					t.Fatalf("unexpected non-return SendShortcut during append_send: %v", keys)
+				}
+			}
+		}
+		return n
+	}
+
+	// 1. Antigravity adapter (even when waiting_approval): emits 2 returns with ~120ms gap, bypassing opt+return.
+	{
+		eng, mgr, mock := setupTestEngine(t)
+		mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+		mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusWaitingApproval, Source: "hook"})
+		mock.ResetCalls()
+		start := time.Now()
+		entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+		elapsed := time.Since(start)
+		if entry == nil || !entry.OK || entry.ActionID != targets.ActionAppendSend || entry.ActionLabel != "追加发送（二次确认）" {
+			t.Fatalf("antigravity append_send entry mismatch: %+v", entry)
+		}
+		if got := countReturns(mock); got != 2 {
+			t.Fatalf("antigravity append_send sent %d returns, want 2", got)
+		}
+		if elapsed < 100*time.Millisecond {
+			t.Fatalf("antigravity append_send elapsed %v, expected >=100ms delay between returns", elapsed)
+		}
+		// Key preview sublabel shows concise "双击追加".
+		if prev := eng.ResolveKeyPreview(0, 1); prev.Label != "批准操作" {
+			t.Fatalf("unexpected waiting_approval K2 preview label: %+v", prev)
+		}
+		mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
+		if prev := eng.ResolveKeyPreview(0, 1); prev.Sublabel != "双击追加" {
+			t.Fatalf("expected running K2 preview sublabel \"双击追加\", got %+v", prev)
+		}
+	}
+
+	// 2. Codex adapter (even when waiting_approval): emits 2 returns with ~120ms gap.
+	{
+		eng, mgr, mock := setupTestEngine(t)
+		mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"})
+		_ = mgr.SetLockedTarget("codex")
+		mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "codex", Status: targets.StatusWaitingApproval, Source: "hook"})
+		mock.ResetCalls()
+		start := time.Now()
+		entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+		elapsed := time.Since(start)
+		if entry == nil || !entry.OK || entry.ActionID != targets.ActionAppendSend {
+			t.Fatalf("codex append_send entry mismatch: %+v", entry)
+		}
+		if got := countReturns(mock); got != 2 {
+			t.Fatalf("codex append_send sent %d returns, want 2", got)
+		}
+		if elapsed < 100*time.Millisecond {
+			t.Fatalf("codex append_send elapsed %v, expected >=100ms delay between returns", elapsed)
+		}
+	}
+
+	// 3. ProfileAdapter fallback (e.g. Cursor, even when waiting_approval): emits 2 returns with ~120ms gap.
+	{
+		eng, mgr, mock := setupTestEngine(t)
+		mock.Running["com.todesktop.230313mzl4w4u92"] = true
+		mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"})
+		_ = mgr.SetLockedTarget("cursor")
+		mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "cursor", Status: targets.StatusWaitingApproval, Source: "hook"})
+		mock.ResetCalls()
+		start := time.Now()
+		entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+		elapsed := time.Since(start)
+		if entry == nil || !entry.OK || entry.ActionID != targets.ActionAppendSend {
+			t.Fatalf("profile_adapter append_send entry mismatch: %+v", entry)
+		}
+		if got := countReturns(mock); got != 2 {
+			t.Fatalf("profile_adapter append_send sent %d returns, want 2", got)
+		}
+		if elapsed < 100*time.Millisecond {
+			t.Fatalf("profile_adapter append_send elapsed %v, expected >=100ms delay between returns", elapsed)
+		}
+	}
+
+	// 4. Universal Foreground mode (non-AI app like Safari): emits 2 returns with ~120ms gap.
+	{
+		eng, _, mock := setupTestEngine(t)
+		mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"})
+		mock.ResetCalls()
+		start := time.Now()
+		entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+		elapsed := time.Since(start)
+		if entry == nil || !entry.OK || entry.TargetID != "foreground" || entry.ActionID != targets.ActionAppendSend {
+			t.Fatalf("universal foreground append_send entry mismatch: %+v", entry)
+		}
+		if got := countReturns(mock); got != 2 {
+			t.Fatalf("universal foreground append_send sent %d returns, want 2", got)
+		}
+		if elapsed < 100*time.Millisecond {
+			t.Fatalf("universal foreground append_send elapsed %v, expected >=100ms delay between returns", elapsed)
 		}
 	}
 }

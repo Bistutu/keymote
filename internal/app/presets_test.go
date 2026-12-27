@@ -21,19 +21,19 @@ func TestStudioService_SixBuiltinPresetsK3DoubleTapAndDiscreteRotary(t *testing.
 	handler := NewHTTPBridgeHandler(svc)
 	mockExec.Running["com.apple.finder"] = true
 
-	// 1. Out-of-box default is classic_three_layer with 6 curated built-in presets.
+	// 1. Out-of-box default is classic_three_layer with 8 curated built-in presets.
 	initSnap := svc.GetSnapshot()
 	if initSnap.KeymapPreset != config.PresetClassicThreeLayer {
 		t.Fatalf("expected default KeymapPreset=%q, got %q", config.PresetClassicThreeLayer, initSnap.KeymapPreset)
 	}
-	if len(initSnap.KeymapPresets) != 6 {
-		t.Fatalf("expected 6 built-in KeymapPresets in snapshot, got %d", len(initSnap.KeymapPresets))
+	if len(initSnap.KeymapPresets) != 8 {
+		t.Fatalf("expected 8 built-in KeymapPresets in snapshot, got %d", len(initSnap.KeymapPresets))
 	}
 	if !initSnap.KeymapPresets[0].IsDefault || !initSnap.KeymapPresets[0].Builtin {
 		t.Fatalf("expected first preset to be default builtin, got %+v", initSnap.KeymapPresets[0])
 	}
 
-	// Verify all 6 built-in presets apply cleanly.
+	// Verify all 8 built-in presets apply cleanly.
 	for _, info := range initSnap.KeymapPresets {
 		st, err := svc.ApplyKeymapPreset(info.ID)
 		if err != nil {
@@ -224,10 +224,10 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 	if err := json.NewDecoder(recSave.Body).Decode(&savedSt); err != nil {
 		t.Fatalf("decode save state: %v", err)
 	}
-	if len(savedSt.KeymapPresets) != 7 {
-		t.Fatalf("expected 7 presets (6 builtin + 1 custom), got %d", len(savedSt.KeymapPresets))
+	if len(savedSt.KeymapPresets) != 9 {
+		t.Fatalf("expected 9 presets (8 builtin + 1 custom), got %d", len(savedSt.KeymapPresets))
 	}
-	customInfo := savedSt.KeymapPresets[6]
+	customInfo := savedSt.KeymapPresets[8]
 	if customInfo.Builtin || customInfo.Category != config.PresetCustom || customInfo.Name != "我的专注方案" {
 		t.Fatalf("unexpected custom preset info: %+v", customInfo)
 	}
@@ -245,7 +245,7 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 		Name:        "我的专注方案 Pro",
 		Description: "已重命名",
 	})
-	if err != nil || len(updatedSt.KeymapPresets) != 7 || updatedSt.KeymapPresets[6].Name != "我的专注方案 Pro" || updatedSt.KeymapPresets[6].LayerCount != 3 {
+	if err != nil || len(updatedSt.KeymapPresets) != 9 || updatedSt.KeymapPresets[8].Name != "我的专注方案 Pro" || updatedSt.KeymapPresets[8].LayerCount != 3 {
 		t.Fatalf("rename inactive custom preset failed: err=%v preset=%+v", err, updatedSt.KeymapPresets)
 	}
 
@@ -289,13 +289,13 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 	if err := json.NewDecoder(recImp.Body).Decode(&impSt); err != nil {
 		t.Fatalf("decode import state: %v", err)
 	}
-	if len(impSt.KeymapPresets) != 8 {
-		t.Fatalf("expected 8 presets after importing copy of k3_mode_switch, got %d", len(impSt.KeymapPresets))
+	if len(impSt.KeymapPresets) != 10 {
+		t.Fatalf("expected 10 presets after importing copy of k3_mode_switch, got %d", len(impSt.KeymapPresets))
 	}
 
 	// Re-importing the exact same JSON deduplicates ID with -2 suffix cleanly.
 	imp2St, err := svc.ImportKeymapPresetJSON(k3JSON, false)
-	if err != nil || len(imp2St.KeymapPresets) != 9 {
+	if err != nil || len(imp2St.KeymapPresets) != 11 {
 		t.Fatalf("second import dedup failed: err=%v count=%d", err, len(imp2St.KeymapPresets))
 	}
 
@@ -308,10 +308,12 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 		t.Fatalf("expected 400 for malformed import JSON, got %d", recBadImp.Code)
 	}
 
-	recDelBuiltin := httptest.NewRecorder()
-	handler.ServeHTTP(recDelBuiltin, httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/presets/classic_three_layer", nil))
-	if recDelBuiltin.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when deleting built-in preset, got %d body=%s", recDelBuiltin.Code, recDelBuiltin.Body.String())
+	for _, builtinID := range []string{"classic_three_layer", "deep_reading_focus", "terminal_workflow"} {
+		recDelBuiltin := httptest.NewRecorder()
+		handler.ServeHTTP(recDelBuiltin, httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/presets/"+builtinID, nil))
+		if recDelBuiltin.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 when deleting built-in preset %s, got %d body=%s", builtinID, recDelBuiltin.Code, recDelBuiltin.Body.String())
+		}
 	}
 
 	// 7. DELETE /api/presets/{id} removes our custom preset cleanly.
@@ -324,7 +326,7 @@ func TestStudioService_CustomPresetsSaveExportImportDeleteViaHTTPAndRPC(t *testi
 	if err := json.NewDecoder(recDel.Body).Decode(&afterDelSt); err != nil {
 		t.Fatalf("decode delete state: %v", err)
 	}
-	if len(afterDelSt.KeymapPresets) != 8 {
-		t.Fatalf("expected 8 presets after deleting custom preset, got %d", len(afterDelSt.KeymapPresets))
+	if len(afterDelSt.KeymapPresets) != 10 {
+		t.Fatalf("expected 10 presets after deleting custom preset, got %d", len(afterDelSt.KeymapPresets))
 	}
 }

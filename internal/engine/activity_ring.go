@@ -237,6 +237,8 @@ func shortActionLabel(id targets.ActionID) string {
 		return "取消 / 停止"
 	case targets.ActionSend:
 		return "发送"
+	case targets.ActionAppendSend:
+		return "追加发送"
 	case targets.ActionApprove:
 		return "批准"
 	case targets.ActionReject:

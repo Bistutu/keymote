@@ -776,10 +776,10 @@ func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t
 	svc, mockExec := newTestStudioService(t)
 	handler := NewHTTPBridgeHandler(svc)
 
-	// 1. Key 2 double-press defaults to "none" in classic preset and can be customized via UpdateLayerKeymap + SimulateInput("double_press").
+	// 1. Key 2 double-press defaults to "append_send" in classic preset and can be customized via UpdateLayerKeymap + SimulateInput("double_press").
 	snap := svc.GetSnapshot()
-	if snap.Layers[0].Keys[1].Double != "none" {
-		t.Fatalf("expected default Key 2 Double=\"none\", got %q", snap.Layers[0].Keys[1].Double)
+	if snap.Layers[0].Keys[1].Double != "append_send" {
+		t.Fatalf("expected default Key 2 Double=\"append_send\", got %q", snap.Layers[0].Keys[1].Double)
 	}
 	layer0 := snap.Layers[0]
 	layer0.Keys[1].Double = "new_chat"
@@ -1254,7 +1254,7 @@ func TestStudioService_UpdateDeviceSettingsDiffOnlyHardwareWrites(t *testing.T) 
 }
 
 func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
-	svc, _ := newTestStudioService(t)
+	svc, mockExec := newTestStudioService(t)
 
 	// Capture HUD notifications emitted on hardware next_layer/prev_layer and UI SetLayer.
 	var hudMu sync.Mutex
@@ -1343,10 +1343,11 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 	if len(huds) != 1 || huds[0] != "已切换：助手（旋转旋钮滚屏 · 1/3）" {
 		t.Fatalf("expected UI SetLayer(0) HUD \"已切换：助手（旋转旋钮滚屏 · 1/3）\", got %v", huds)
 	}
+	// Layer 0 Key 3 keeps DoublePress disabled ("none") -> single tap fires immediately (<200ms).
 	svc.ClearActivities()
-	svc.au05Mgr.SimulateDown(au05.ControlKey2)
+	svc.au05Mgr.SimulateDown(au05.ControlKey3)
 	time.Sleep(25 * time.Millisecond)
-	svc.au05Mgr.SimulateUp(au05.ControlKey2)
+	svc.au05Mgr.SimulateUp(au05.ControlKey3)
 	deadline := time.Now().Add(200 * time.Millisecond)
 	gotFastSingle := false
 	for time.Now().Before(deadline) {
@@ -1358,7 +1359,42 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !gotFastSingle {
-		t.Fatalf("expected Layer 0 Key 2 single tap to fire immediately (<200ms, DoublePress disabled after layer switch), activities=%+v", svc.GetSnapshot().Activities)
+		t.Fatalf("expected Layer 0 Key 3 single tap to fire immediately (<200ms, DoublePress disabled after layer switch), activities=%+v", svc.GetSnapshot().Activities)
+	}
+
+	// Layer 0 Key 2 defaults to short=smart_confirm / double=append_send -> single tap sends smart_confirm, double tap emits 2 return keystrokes.
+	svc.ClearActivities()
+	mockExec.ResetCalls()
+	svc.au05Mgr.SimulateDown(au05.ControlKey2)
+	time.Sleep(25 * time.Millisecond)
+	svc.au05Mgr.SimulateUp(au05.ControlKey2)
+	deadline = time.Now().Add(1500 * time.Millisecond)
+	gotSingleConfirm := false
+	for time.Now().Before(deadline) {
+		acts := svc.GetSnapshot().Activities
+		if len(acts) > 0 && acts[0].Gesture == "short_press" && acts[0].ActionID == targets.ActionSend && acts[0].OK {
+			gotSingleConfirm = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !gotSingleConfirm {
+		t.Fatalf("expected Layer 0 Key 2 single tap to fire smart_confirm -> send, activities=%+v", svc.GetSnapshot().Activities)
+	}
+
+	svc.ClearActivities()
+	mockExec.ResetCalls()
+	doubleTap(au05.ControlKey2, targets.ActionAppendSend)
+	returnCount := 0
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "SendShortcut" {
+			if keys, ok := c.Args[0].([]string); ok && len(keys) == 1 && keys[0] == "return" {
+				returnCount++
+			}
+		}
+	}
+	if returnCount != 2 {
+		t.Fatalf("expected Layer 0 Key 2 double-tap append_send to emit 2 return keystrokes, got %d (calls=%+v)", returnCount, mockExec.RecordedCalls())
 	}
 }
 

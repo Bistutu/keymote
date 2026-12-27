@@ -138,6 +138,13 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
 			string(targets.ActionDictation):      {Type: "dictation"},
 			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
+			string(targets.ActionAppendSend): {
+				Type: "sequence",
+				Steps: []config.ActionSpec{
+					{Type: "shortcut", Keys: []string{"return"}, DelayMs: 120},
+					{Type: "shortcut", Keys: []string{"return"}},
+				},
+			},
 			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"return"}},
 			string(targets.ActionReject):         {Type: "shortcut", Keys: []string{"escape"}},
 			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
@@ -709,6 +716,31 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 		return c.exec.TriggerDictation(ctx)
 	case "activate":
 		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
+	case "sequence":
+		for i, step := range spec.Steps {
+			switch strings.ToLower(strings.TrimSpace(step.Type)) {
+			case "shortcut":
+				if err := c.exec.SendShortcut(ctx, step.Keys); err != nil {
+					return fmt.Errorf("codex: sequence step %d: %w", i, err)
+				}
+			default:
+				return fmt.Errorf("codex: unsupported sequence step type %q", step.Type)
+			}
+			delayMs := step.DelayMs
+			if delayMs > config.MaxActionDelayMs {
+				delayMs = config.MaxActionDelayMs
+			}
+			if delayMs > 0 {
+				t := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				case <-t.C:
+				}
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("codex: unsupported action spec type %q", spec.Type)
 	}

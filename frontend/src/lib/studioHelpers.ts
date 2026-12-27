@@ -66,21 +66,22 @@ export function formatCompactDeviceBadge(device: DeviceInfo): string {
 
 // 解析智能确认与智能取消按键在不同 Agent 状态下的动态预览文案
 function resolveSmartKeyPreview(slot: KeySlotConfig, status: AgentStatus): KeyPreview | null {
-  // Step 1: 处理智能确认（审批态 -> 批准，其余态 -> 发送，优先透出双击取消）
+  // Step 1: 处理智能确认（审批态 -> 批准，其余态 -> 发送，优先透出双击取消或双击追加）
   const longHint = `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`;
   if (slot.short === "smart_confirm") {
     const hasDoubleCancel = slot.double === "smart_cancel";
+    const hasDoubleAppend = slot.double === "append_send";
     if (status === "waiting_approval") {
       return {
         label: "批准操作",
-        sublabel: hasDoubleCancel ? "双击拒绝" : longHint,
+        sublabel: hasDoubleCancel ? "双击拒绝" : hasDoubleAppend ? "双击追加" : longHint,
         actionId: "approve",
         tone: "warning",
       };
     }
     return {
       label: "发送消息",
-      sublabel: hasDoubleCancel ? "双击取消" : longHint,
+      sublabel: hasDoubleCancel ? "双击取消" : hasDoubleAppend ? "双击追加" : longHint,
       actionId: "send",
       tone: "accent",
     };
@@ -306,33 +307,28 @@ export function formatVirtualPreview(opts: {
   targetName?: string;
   triggerKeys?: string[];
 }): string {
-  // Step 1: 规范目标应用展示名称，按手势类型映射预览提示
-  const target = opts.targetName?.trim() || "当前目标";
+  // Step 1: 按手势类型生成精简预览文案，确保左 plinth 底部不截断
   switch (opts.kind) {
     case "ptt_hold":
-      return `预览 · 按住将触发豆包语音（${formatTriggerKeys(opts.triggerKeys)}）`;
+      return `预览 · 按住豆包语音（${formatTriggerKeys(opts.triggerKeys)}）`;
     case "ptt_release":
-      return `预览 · 松开即结束语音输入（仅界面预览）`;
+      return "预览 · 松开结束语音";
     case "key_short":
-      return `预览 · 短按将对 ${target} 执行「${opts.label}」`;
+      return `预览 · 短按 → ${opts.label}`;
     case "key_double":
-      return opts.label
-        ? `预览 · 按两次将对 ${target} 执行「${opts.label}」`
-        : "预览 · 按两次未启用";
+      return opts.label ? `预览 · 按两次 → ${opts.label}` : "预览 · 按两次未启用";
     case "key_long":
-      return `预览 · 长按将对 ${target} 执行「${opts.label}」`;
+      return `预览 · 长按 → ${opts.label}`;
     case "knob_press":
-      return `预览 · 按下旋钮将执行「${opts.label}」`;
+      return `预览 · 按下旋钮 → ${opts.label}`;
     case "knob_double":
-      return opts.label
-        ? `预览 · 双击旋钮将对 ${target} 执行「${opts.label}」`
-        : "预览 · 旋钮双击已关闭（单按零延迟）";
+      return opts.label ? `预览 · 按两次旋钮 → ${opts.label}` : "预览 · 旋钮双击已关闭";
     case "knob_long":
-      return `预览 · 长按旋钮将执行「${opts.label}」`;
+      return `预览 · 长按旋钮 → ${opts.label}`;
     case "knob_cw":
-      return `预览 · 顺时针旋转将执行「${opts.label}」`;
+      return `预览 · 顺转 → ${opts.label}`;
     case "knob_ccw":
-      return `预览 · 逆时针旋转将执行「${opts.label}」`;
+      return `预览 · 逆转 → ${opts.label}`;
   }
 }
 
@@ -432,10 +428,45 @@ export interface SmartScenarioRow {
   mapping: string;
 }
 
-// 定位当前层中智能确认或智能取消动作所绑定的按键与手势类型
+export interface PresetVisualMeta {
+  shortName: string;
+  tagline: string;
+}
+
+const PRESET_VISUAL_META: Record<string, PresetVisualMeta> = {
+  classic_three_layer: { shortName: "经典默认", tagline: "三层标准布局" },
+  k3_mode_switch: { shortName: "K3 切模式", tagline: "滚屏 · 会话 · 应用" },
+  k3_dual_mode: { shortName: "K3 双模", tagline: "滚屏 ⇄ 上下会话" },
+  vibe_coding_review: { shortName: "代码审查", tagline: "批准 · 拒绝 · Diff" },
+  voice_dictation_first: { shortName: "语音优先", tagline: "豆包语音 · 轻快对话" },
+  multi_agent_commander: { shortName: "多 AI 指挥", tagline: "旋钮直切 AI 应用" },
+  deep_reading_focus: { shortName: "沉浸阅读", tagline: "长文精读 · 会话跳转" },
+  terminal_workflow: { shortName: "终端高效", tagline: "调试终端 · 会话调度" },
+};
+
+// 返回场景方案的精简中文展示名（内置 4-5 字，自定义保留原名）
+export function getPresetShortName(preset: { id: string; name: string }): string {
+  return PRESET_VISUAL_META[preset.id]?.shortName ?? preset.name;
+}
+
+// 返回场景方案的单行精简副标题（避免长句堆砌与原始枚举透出）
+export function getPresetTagline(preset: {
+  id: string;
+  description?: string;
+  layerCount: number;
+}): string {
+  if (preset.id in PRESET_VISUAL_META) {
+    return PRESET_VISUAL_META[preset.id].tagline;
+  }
+  const desc = (preset.description || "").trim();
+  if (desc) return desc;
+  return `${preset.layerCount} 档自定义`;
+}
+
+// 定位当前层中指定智能动作所绑定的按键与手势类型
 function findSmartBinding(
   layer: LayerConfig | null | undefined,
-  actionId: "smart_confirm" | "smart_cancel"
+  actionId: "smart_confirm" | "smart_cancel" | "append_send"
 ): { keyIdx: number; gesture: "short" | "double" | "long" } | null {
   // Step 1: 逐枚扫描非 PTT 按键的短按、双击与长按槽位
   if (!layer) return null;
@@ -451,13 +482,16 @@ function findSmartBinding(
 
 // 按当前活动层的真实 K2/K3 映射动态生成「智能场景」三行语义说明
 export function buildSmartScenarios(layer?: LayerConfig | null): SmartScenarioRow[] {
-  // Step 1: 解析智能确认与智能取消分别落在哪颗物理键与哪种手势
+  // Step 1: 解析智能确认、智能取消及追加发送分别落在哪颗物理键与哪种手势
   const confirmBind = findSmartBinding(layer, "smart_confirm");
   const cancelBind = findSmartBinding(layer, "smart_cancel");
+  const appendBind = findSmartBinding(layer, "append_send");
   const sameKey =
     confirmBind !== null && cancelBind !== null && confirmBind.keyIdx === cancelBind.keyIdx;
+  const sameKeyAppend =
+    confirmBind !== null && appendBind !== null && confirmBind.keyIdx === appendBind.keyIdx;
 
-  // Step 2: 格式化单行“确认 · 取消”自然中文对照文案
+  // Step 2: 格式化单行“确认 · 取消 / 追加”自然中文对照文案
   const gesturePrefix = (g: "short" | "double" | "long") =>
     g === "double" ? "双击" : g === "long" ? "长按" : "单击";
 
@@ -466,10 +500,16 @@ export function buildSmartScenarios(layer?: LayerConfig | null): SmartScenarioRo
       const k = `K${confirmBind.keyIdx + 1}`;
       return `${k} ${gesturePrefix(confirmBind.gesture)}${confirmVerb} · ${gesturePrefix(cancelBind.gesture)}${cancelVerb}`;
     }
+    if (!cancelBind && sameKeyAppend && confirmBind && appendBind) {
+      const k = `K${confirmBind.keyIdx + 1}`;
+      return `${k} ${gesturePrefix(confirmBind.gesture)}${confirmVerb} · ${gesturePrefix(appendBind.gesture)}追加`;
+    }
     const parts: string[] = [];
     if (confirmBind) {
       const prefix = confirmBind.gesture === "short" ? "" : `${gesturePrefix(confirmBind.gesture)}`;
-      parts.push(`K${confirmBind.keyIdx + 1} ${prefix}${confirmVerb}`);
+      const appendSuffix =
+        sameKeyAppend && appendBind ? ` / ${gesturePrefix(appendBind.gesture)}追加` : "";
+      parts.push(`K${confirmBind.keyIdx + 1} ${prefix}${confirmVerb}${appendSuffix}`);
     }
     if (cancelBind) {
       const prefix = cancelBind.gesture === "short" ? "" : `${gesturePrefix(cancelBind.gesture)}`;

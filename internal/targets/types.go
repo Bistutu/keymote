@@ -30,6 +30,7 @@ const (
 	ActionVoiceToggle      ActionID = "voice_toggle"
 	ActionDictation        ActionID = "dictation"
 	ActionSend             ActionID = "send"
+	ActionAppendSend       ActionID = "append_send"
 	ActionStop             ActionID = "stop"
 	ActionApprove          ActionID = "approve"
 	ActionReject           ActionID = "reject"
@@ -150,6 +151,7 @@ func CanonicalActionCatalog() []ActionMeta {
 		{ID: ActionSmartConfirm, Label: "智能确认 / 发送", Category: "agent"},
 		{ID: ActionSmartCancel, Label: "智能取消 / 停止", Category: "agent"},
 		{ID: ActionSend, Label: "发送消息", Category: "agent"},
+		{ID: ActionAppendSend, Label: "追加发送（二次确认）", Category: "agent"},
 		{ID: ActionApprove, Label: "批准操作", Category: "agent"},
 		{ID: ActionReject, Label: "拒绝操作", Category: "agent"},
 		{ID: ActionStop, Label: "停止生成", Category: "agent"},
