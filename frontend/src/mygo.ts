@@ -357,6 +357,8 @@ export const StudioService = {
   setHideDockOnClose: bind<[boolean], StudioState>("StudioService.SetHideDockOnClose", (hide: boolean) => [hide]),
   /** SetLayer 切换当前激活的功能层（0..N-1），窗口隐藏时可选弹出轻提示。 */
   setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),
+  /** SetLayerSwitchMode 统一将指定的硬件模式切换触发方式应用到全部功能层并持久化。 */
+  setLayerSwitchMode: bind<[string, boolean], StudioState>("StudioService.SetLayerSwitchMode", (mode: string, bidirectional: boolean) => [mode, bidirectional]),
   /** SetLockedTarget 将控制路由锁定到指定目标应用（绝不意外拉起外部窗口）。 */
   setLockedTarget: bind<[string], StudioState>("StudioService.SetLockedTarget", (targetID: string) => [targetID]),
   /** SetReducedMotion 更新并持久化减弱动态效果偏好。 */
@@ -389,6 +391,8 @@ export const StudioService = {
   updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),
   /** UpdateLayerKeymap 保存单个功能层的按键短按/双击/长按及旋钮绑定并实时同步双击窗口。 */
   updateLayerKeymap: bind<[LayerView], StudioState>("StudioService.UpdateLayerKeymap", (layer: LayerView) => [layer]),
+  /** UpdateLayers 校验 1..8 层边界、生成唯一图层 ID 并原子替换全部功能层与活动层索引。 */
+  updateLayers: bind<[LayerView[], number], StudioState>("StudioService.UpdateLayers", (layers: LayerView[], activeLayer: number) => [layers, activeLayer]),
   /** UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置并实时同步音频预热。 */
   updatePTTConfig: bind<[PTTConfig], StudioState>("StudioService.UpdatePTTConfig", (ptt: PTTConfig) => [ptt]),
 } as const;

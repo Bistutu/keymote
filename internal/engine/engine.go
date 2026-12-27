@@ -590,12 +590,48 @@ func resolvePresetDefaultLayers(presetID string, layers []config.LayerConfig) []
 	return config.DefaultLayers()
 }
 
-// ResetLayer 将指定图层恢复为当前预设（或经典默认）的对应层定义并持久化。
-func (e *ActionEngine) ResetLayer(layerIdx int) error {
-	// Step 1: 释放活跃 PTT 并校验图层索引处于当前预设层数范围内。
+// UpdateLayersWithActive 校验 1..8 层边界并原子替换全部图层与活动层索引，同步双击检测后持久化。
+func (e *ActionEngine) UpdateLayersWithActive(layers []config.LayerConfig, activeLayer int) error {
+	// Step 1: 校验图层数量处于 [MinKeymapLayers, MaxKeymapPresetLayers] 范围并安全释放活跃 PTT。
+	if len(layers) < config.MinKeymapLayers || len(layers) > config.MaxKeymapPresetLayers {
+		return fmt.Errorf("layer count must be between %d and %d, got %d", config.MinKeymapLayers, config.MaxKeymapPresetLayers, len(layers))
+	}
 	e.releaseActivePTTPreserveHeld(context.Background())
 
-	// Step 2: 按当前预设恢复目标层默认配置（不向 2 层预设追加第 3 层）并持久化。
+	// Step 2: 原子替换图层、钳位活动层索引、规范化并清理定时发送与过期抑制标记。
+	e.mu.Lock()
+	e.cfg.Layers = layers
+	if activeLayer >= len(e.cfg.Layers) {
+		activeLayer = len(e.cfg.Layers) - 1
+	}
+	if activeLayer < 0 {
+		activeLayer = 0
+	}
+	e.activeLayer = activeLayer
+	e.cfg.ActiveLayer = activeLayer
+	e.cfg.Normalize()
+	e.cancelAutoSendLocked()
+	e.pruneStaleSuppressLocked()
+	layersCopy := e.cfg.Clone().Layers
+	resolvedActive := e.activeLayer
+	resolvedPreset := e.cfg.KeymapPreset
+	e.mu.Unlock()
+	e.notifyDoublePressSync()
+
+	// Step 3: 持久化图层集合、活动层索引与识别出的预设标识。
+	return e.persistConfig(func(c *config.AppConfig) {
+		c.Layers = layersCopy
+		c.ActiveLayer = resolvedActive
+		c.KeymapPreset = resolvedPreset
+	})
+}
+
+// ResetLayer 将指定图层恢复为当前预设（或模板/默认）的对应层定义并持久化。
+func (e *ActionEngine) ResetLayer(layerIdx int) error {
+	// Step 1: 释放活跃 PTT 并校验图层索引处于当前图层范围内。
+	e.releaseActivePTTPreserveHeld(context.Background())
+
+	// Step 2: 恢复目标层默认配置（超出预设默认层数时优先按层 ID 匹配内置模板，否则回退首层并保留 ID/名称）。
 	e.mu.Lock()
 	if layerIdx < 0 || layerIdx >= len(e.cfg.Layers) {
 		curLen := len(e.cfg.Layers)
@@ -603,12 +639,20 @@ func (e *ActionEngine) ResetLayer(layerIdx int) error {
 		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, curLen)
 	}
 	defaults := resolvePresetDefaultLayers(e.cfg.KeymapPreset, e.cfg.Layers)
-	if layerIdx >= len(defaults) {
-		defLen := len(defaults)
-		e.mu.Unlock()
-		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, defLen)
+	if layerIdx < len(defaults) {
+		e.cfg.Layers[layerIdx] = defaults[layerIdx]
+	} else {
+		cur := e.cfg.Layers[layerIdx]
+		if tmpl, ok := config.DefaultLayerTemplateByID(cur.ID); ok {
+			e.cfg.Layers[layerIdx] = tmpl
+		} else {
+			fallback := defaults[0]
+			fallback.Keys = append([]config.KeySlotConfig(nil), defaults[0].Keys...)
+			fallback.ID = cur.ID
+			fallback.Name = cur.Name
+			e.cfg.Layers[layerIdx] = fallback
+		}
 	}
-	e.cfg.Layers[layerIdx] = defaults[layerIdx]
 	e.cfg.Normalize()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers

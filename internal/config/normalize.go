@@ -110,11 +110,14 @@ func normalizeDevicePrefs(d *DevicePrefs) {
 	}
 }
 
-// normalizeLayers 补齐缺失的键位层、按键槽位与默认旋钮双击绑定（支持 2 层与 3 层等任意 >=1 层配置）。
+// normalizeLayers 补齐缺失的键位层、按键槽位与默认旋钮双击绑定（支持 1..8 层配置，超出上限时安全截断）。
 func normalizeLayers(layers []LayerConfig) []LayerConfig {
-	// Step 1: 若未配置任何键位层则回退到默认键位方案。
+	// Step 1: 若未配置任何键位层则回退到默认键位方案，超过上限时截断保留前 MaxKeymapPresetLayers 层。
 	if len(layers) == 0 {
 		layers = DefaultLayers()
+	}
+	if len(layers) > MaxKeymapPresetLayers {
+		layers = layers[:MaxKeymapPresetLayers]
 	}
 	defaultDoublePress := map[string]string{
 		"scroll-mode":      "next_session",

@@ -1,11 +1,14 @@
 import {
   ACTION_BY_ID,
+  type ActionID,
   type ActivityEntry,
   type AgentStatus,
+  type ConcreteLayerSwitchMode,
   type DeviceInfo,
   type KeyPreview,
   type KeySlotConfig,
   type LayerConfig,
+  type LayerSwitchMode,
   type PTTConfig,
   type UsageStats,
 } from "../types/studio.ts";
@@ -337,9 +340,197 @@ export interface LayerSwitchHint {
   slot: "knob" | "key0" | "key1" | "key2" | null;
 }
 
+export interface LayerSwitchOption {
+  value: ConcreteLayerSwitchMode;
+  label: string;
+  shortHint: string;
+}
+
+export const LAYER_SWITCH_OPTIONS: LayerSwitchOption[] = [
+  { value: "knob_long", label: "长按旋钮", shortHint: "长按旋钮切模式" },
+  { value: "k3_short", label: "按一次 K3", shortHint: "按 K3 切模式" },
+  { value: "k3_long", label: "长按 K3", shortHint: "长按 K3 切模式" },
+  { value: "knob_double", label: "按两次旋钮", shortHint: "按两次旋钮切模式" },
+  { value: "k3_double", label: "按两次 K3", shortHint: "按两次 K3 切模式" },
+  { value: "knob_press", label: "按一次旋钮", shortHint: "按一次旋钮切模式" },
+  { value: "manual", label: "仅手动切换", shortHint: "菜单栏切模式" },
+];
+
+// 判断动作标识是否为模式切换类动作（下一模式或上一模式）
+function isLayerSwitchAction(action?: ActionID | "" | "none"): boolean {
+  return action === "next_layer" || action === "prev_layer";
+}
+
+// 判断单个图层是否满足 K3 非 PTT 且短按绑定 next_layer
+function isK3ShortSwitchLayer(layer: LayerConfig): boolean {
+  const k3 = layer.keys[2];
+  return Boolean(k3 && k3.mode !== "push_to_talk" && k3.short === "next_layer");
+}
+
+// 判断单个图层是否满足 K3 非 PTT 且双击绑定 prev_layer
+function isK3DoublePrevLayer(layer: LayerConfig): boolean {
+  const k3 = layer.keys[2];
+  return Boolean(k3 && k3.mode !== "push_to_talk" && k3.double === "prev_layer");
+}
+
+// 判断单个图层是否满足 K3 非 PTT 且双击绑定 next_layer
+function isK3DoubleSwitchLayer(layer: LayerConfig): boolean {
+  const k3 = layer.keys[2];
+  return Boolean(k3 && k3.mode !== "push_to_talk" && k3.double === "next_layer");
+}
+
+// 判断单个图层是否满足 K3 非 PTT 且长按绑定 next_layer
+function isK3LongSwitchLayer(layer: LayerConfig): boolean {
+  const k3 = layer.keys[2];
+  return Boolean(k3 && k3.mode !== "push_to_talk" && k3.long === "next_layer");
+}
+
+// 检测任意图层的按键或旋钮槽位是否包含切模式动作
+function anyLayerHasSwitchBinding(layers: LayerConfig[]): boolean {
+  // Step 1: 遍历每层的旋钮与按键全部手势槽位
+  for (const layer of layers) {
+    const knob = layer.knob;
+    if (
+      isLayerSwitchAction(knob.cw) ||
+      isLayerSwitchAction(knob.ccw) ||
+      isLayerSwitchAction(knob.press) ||
+      isLayerSwitchAction(knob.doublePress) ||
+      isLayerSwitchAction(knob.longPress)
+    ) {
+      return true;
+    }
+    for (const key of layer.keys) {
+      if (
+        isLayerSwitchAction(key.short) ||
+        isLayerSwitchAction(key.double) ||
+        isLayerSwitchAction(key.long)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// 检测整组功能层是否统一使用同一种硬件切换方式及双向返回配置（与 Go DetectLayerSwitchMode 严格一致）
+export function detectLayerSwitchMode(layers: LayerConfig[]): {
+  mode: LayerSwitchMode;
+  bidirectional: boolean;
+} {
+  // Step 1: 空列表回退到经典默认的长按旋钮切换
+  if (!layers || layers.length === 0) {
+    return { mode: "knob_long", bidirectional: false };
+  }
+
+  // Step 2: 按与 Go 端完全一致的优先级识别统一模式
+  if (layers.every(isK3ShortSwitchLayer)) {
+    return { mode: "k3_short", bidirectional: layers.every(isK3DoublePrevLayer) };
+  }
+  if (layers.every((l) => l.knob.longPress === "next_layer")) {
+    return { mode: "knob_long", bidirectional: false };
+  }
+  if (layers.every((l) => l.knob.doublePress === "next_layer")) {
+    return { mode: "knob_double", bidirectional: false };
+  }
+  if (layers.every((l) => l.knob.press === "next_layer")) {
+    return {
+      mode: "knob_press",
+      bidirectional: layers.every((l) => l.knob.doublePress === "prev_layer"),
+    };
+  }
+  if (layers.every(isK3DoubleSwitchLayer)) {
+    return { mode: "k3_double", bidirectional: false };
+  }
+  if (layers.every(isK3LongSwitchLayer)) {
+    return { mode: "k3_long", bidirectional: false };
+  }
+
+  // Step 3: 不含任何切层绑定判定为手动切换，其余视为自定义混编
+  if (!anyLayerHasSwitchBinding(layers)) {
+    return { mode: "manual", bidirectional: false };
+  }
+  return { mode: "custom", bidirectional: false };
+}
+
+// 清除单层上原有的切模式/上一模式绑定，并恢复干净的回退动作与按键文案
+function clearLayerSwitchBindings(layer: LayerConfig, targetK3: boolean): void {
+  // Step 1: 清理旋钮各手势上的切层动作并恢复自然回退动作
+  const knob = layer.knob;
+  if (isLayerSwitchAction(knob.longPress)) knob.longPress = "toggle_follow_mode";
+  if (isLayerSwitchAction(knob.doublePress)) knob.doublePress = "none";
+  if (isLayerSwitchAction(knob.press)) knob.press = "focus";
+  if (isLayerSwitchAction(knob.cw)) knob.cw = "scroll_down";
+  if (isLayerSwitchAction(knob.ccw)) knob.ccw = "scroll_up";
+
+  // Step 2: 清理按键槽位上的切层动作，仅 k3_* 允许改动 K3 PTT 槽位
+  for (let i = 0; i < layer.keys.length; i++) {
+    const key = layer.keys[i];
+    if (!key || (key.mode === "push_to_talk" && !(targetK3 && i === 2))) continue;
+    if (isLayerSwitchAction(key.short)) {
+      key.short = "smart_cancel";
+      const label = (key.label || "").trim();
+      if (label === "切换模式" || label.startsWith("切回")) {
+        key.label = "取消 / 停止";
+      }
+    }
+    if (isLayerSwitchAction(key.double)) {
+      key.double = "none";
+    }
+    if (isLayerSwitchAction(key.long)) {
+      key.long = "new_chat";
+    }
+  }
+}
+
+// 将统一的硬件切换方式与可选双向返回同步应用到所有功能层
+export function applyLayerSwitchModeClient(
+  layers: LayerConfig[],
+  mode: ConcreteLayerSwitchMode,
+  bidirectional: boolean
+): LayerConfig[] {
+  // Step 1: 深拷贝图层列表并规整顺序索引 0..N-1
+  const out = JSON.parse(JSON.stringify(layers)) as LayerConfig[];
+  const targetK3 = mode === "k3_short" || mode === "k3_double" || mode === "k3_long";
+  const useBidir = bidirectional && out.length >= 3;
+
+  // Step 2: 逐层清理旧切层绑定，再写入新的统一硬件触发方式
+  for (let i = 0; i < out.length; i++) {
+    const layer = out[i];
+    layer.index = i;
+    clearLayerSwitchBindings(layer, targetK3);
+
+    if (mode === "knob_long") {
+      layer.knob.longPress = "next_layer";
+    } else if (mode === "knob_double") {
+      layer.knob.doublePress = "next_layer";
+    } else if (mode === "knob_press") {
+      layer.knob.press = "next_layer";
+      if (useBidir) layer.knob.doublePress = "prev_layer";
+    } else if (mode === "k3_short") {
+      layer.keys[2].mode = "tap_hold";
+      layer.keys[2].short = "next_layer";
+      layer.keys[2].label = "切换模式";
+      if (useBidir) layer.keys[2].double = "prev_layer";
+    } else if (mode === "k3_double") {
+      layer.keys[2].mode = "tap_hold";
+      layer.keys[2].double = "next_layer";
+    } else if (mode === "k3_long") {
+      layer.keys[2].mode = "tap_hold";
+      layer.keys[2].long = "next_layer";
+    }
+  }
+  return out;
+}
+
 // 扫描当前层的切层绑定，生成直观的物理触发方式提示（优先匹配单按物理键，其次旋钮与长按/双击）
-export function describeLayerSwitchHint(layer?: LayerConfig | null): LayerSwitchHint {
-  // Step 1: 若层配置缺失则回退为菜单栏切换提示
+export function describeLayerSwitchHint(
+  layer?: LayerConfig | null,
+  totalLayers?: number
+): LayerSwitchHint {
+  // Step 1: 单模式时显示添加提示，层配置缺失时回退菜单栏提示
+  if (totalLayers !== undefined && totalLayers <= 1) {
+    return { label: "单模式 · 添加更多模式", slot: null };
+  }
   if (!layer) {
     return { label: "菜单栏切模式", slot: null };
   }
@@ -376,20 +567,31 @@ export function describeLayerSwitchHint(layer?: LayerConfig | null): LayerSwitch
   return { label: "菜单栏切模式", slot: null };
 }
 
-const LEGACY_LAYER_SHORT_NAMES: Record<string, string> = {
-  "active-agent": "助手",
-  "app-switcher": "切换",
-  workspace: "工作区",
+const LEGACY_LAYER_DEFAULT_NAMES: Record<string, { short: string; defaults: string[] }> = {
+  "active-agent": { short: "助手", defaults: ["活跃 Agent", "助手"] },
+  "app-switcher": { short: "切换", defaults: ["应用与会话切换", "切换"] },
+  workspace: { short: "工作区", defaults: ["工作区效率", "工作区"] },
 };
 
-// 提取简洁可读的功能层短名称，兼容 2 档、3 档新预设与经典三层旧命名
+// 剥离历史或后端快照叠加的一个或多个 "Layer N:" 前缀
+export function stripLayerPrefix(raw?: string): string {
+  return (raw || "").replace(/^(?:Layer\s*\d+\s*[:：]\s*)+/i, "").trim();
+}
+
+// 提取简洁可读的功能层短名称，仅在未自定义改名时映射历史经典三层默认文案
 export function formatLayerShortName(layer?: LayerConfig | null, index = 0): string {
-  // Step 1: 优先映射经典三层标识，再清理历史 Layer N 前缀并回退为序号名
+  // Step 1: 缺失层回退序号，剥离全部叠加的历史 Layer N 前缀
   if (!layer) return `模式 ${index + 1}`;
-  if (layer.id && layer.id in LEGACY_LAYER_SHORT_NAMES) {
-    return LEGACY_LAYER_SHORT_NAMES[layer.id];
+  const cleaned = stripLayerPrefix(layer.name);
+
+  // Step 2: 仅当名称为空或仍等于历史默认名称时应用简写映射，确保自定义重命名即时生效
+  if (layer.id && layer.id in LEGACY_LAYER_DEFAULT_NAMES) {
+    const entry = LEGACY_LAYER_DEFAULT_NAMES[layer.id];
+    if (!cleaned || entry.defaults.includes(cleaned)) {
+      return entry.short;
+    }
+    return cleaned;
   }
-  const cleaned = (layer.name || "").replace(/^Layer\s*\d+\s*[:：]\s*/i, "").trim();
   if (cleaned === "活跃 Agent") return "助手";
   if (cleaned === "应用与会话切换") return "切换";
   if (cleaned === "工作区效率") return "工作区";

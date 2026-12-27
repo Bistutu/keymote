@@ -9,6 +9,7 @@ import {
 import type {
   ActionID,
   AgentStatus,
+  ConcreteLayerSwitchMode,
   ControlIndex,
   CustomProfileInput,
   GestureKind,
@@ -168,6 +169,19 @@ class MyGoBridge implements StudioBridge {
     return (await StudioService.updateLayerKeymap(
       layer as unknown as GeneratedLayerView
     )) as unknown as StudioState;
+  }
+
+  // 整体保存 1..8 档模式列表及当前活动模式索引
+  async updateLayers(layers: LayerConfig[], activeLayer: number): Promise<StudioState> {
+    return (await StudioService.updateLayers(
+      layers as unknown as GeneratedLayerView[],
+      activeLayer
+    )) as unknown as StudioState;
+  }
+
+  // 将统一的硬件模式切换触发方式同步应用到所有模式
+  async setLayerSwitchMode(mode: ConcreteLayerSwitchMode, bidirectional: boolean): Promise<StudioState> {
+    return (await StudioService.setLayerSwitchMode(mode, bidirectional)) as unknown as StudioState;
   }
 
   // 触发单次模拟控件手势
@@ -421,6 +435,14 @@ class HttpBridge implements StudioBridge {
   // 保存单层键位配置
   updateLayer(layer: LayerConfig): Promise<StudioState> {
     return this.request<StudioState>("/api/layer", layer);
+  }
+  // 整体保存 1..8 档模式列表及当前活动模式索引
+  updateLayers(layers: LayerConfig[], activeLayer: number): Promise<StudioState> {
+    return this.request<StudioState>("/api/layers", { layers, activeLayer });
+  }
+  // 统一同步所有模式的硬件切换触发方式
+  setLayerSwitchMode(mode: ConcreteLayerSwitchMode, bidirectional: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/layers/switch-mode", { mode, bidirectional });
   }
   // 触发单次模拟控件手势
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {

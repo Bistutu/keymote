@@ -11,7 +11,9 @@ import SettingsView, { type SettingsSection } from "./components/SettingsView.vu
 import StatsView from "./components/StatsView.vue";
 import { studioBridge as bridge } from "./lib/bridge";
 import {
+  LAYER_SWITCH_OPTIONS,
   describeLayerSwitchHint,
+  detectLayerSwitchMode,
   formatLayerShortName,
   formatSidebarBattery,
   shouldApplyRevision,
@@ -87,7 +89,8 @@ useDialogFocus({
 const quickstartRows = computed<{ gesture: string; desc: string }[]>(() => {
   const layers = state.value?.layers ?? [];
   const active = layers[state.value?.activeLayer ?? 0] ?? layers[0] ?? null;
-  const switchHint = describeLayerSwitchHint(active);
+  const switchHint = describeLayerSwitchHint(active, layers.length);
+  const detected = detectLayerSwitchMode(layers);
   const modeNames = layers.map((layer, idx) => formatLayerShortName(layer, idx)).join(" ⇄ ");
   const k2Double = active?.keys?.[1]?.double;
   const k2Desc =
@@ -96,19 +99,40 @@ const quickstartRows = computed<{ gesture: string; desc: string }[]>(() => {
       : k2Double === "smart_cancel"
         ? "单击发送 / 双击取消"
         : "单击发送 / 确认";
-  if (switchHint.slot === "key2") {
+  if (layers.length <= 1) {
     return [
       { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
       { gesture: "按住 K1", desc: "豆包语音按住说话" },
       { gesture: "按 K2", desc: k2Desc },
-      { gesture: "按 K3", desc: `切换旋钮模式（${modeNames || "滚屏 ⇄ 会话"}）` },
+      { gesture: "模式数量", desc: `单模式（${modeNames || "默认模式"}）` },
     ];
   }
+  const switchOpt = LAYER_SWITCH_OPTIONS.find((opt) => opt.value === detected.mode);
+  if (detected.mode === "manual") {
+    return [
+      { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+      { gesture: "按住 K1", desc: "豆包语音按住说话" },
+      { gesture: "按 K2", desc: k2Desc },
+      { gesture: "菜单栏切换", desc: `手动切换 ${modeNames}` },
+    ];
+  }
+  if (switchHint.slot === "key2" || detected.mode.startsWith("k3_")) {
+    const label = switchOpt ? switchOpt.label : switchHint.label.replace("切模式", "").trim();
+    const bidirNote = detected.bidirectional ? "（双击返回）" : "";
+    return [
+      { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+      { gesture: "按住 K1", desc: "豆包语音按住说话" },
+      { gesture: "按 K2", desc: k2Desc },
+      { gesture: label, desc: `切换旋钮模式${bidirNote}（${modeNames}）` },
+    ];
+  }
+  const knobLabel = switchOpt ? switchOpt.label : switchHint.label.replace("切模式", "").trim();
+  const knobBidirNote = detected.bidirectional ? "（双击返回）" : "";
   return [
-    { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+    { gesture: "按一次旋钮", desc: detected.mode === "knob_press" ? `切换 ${modeNames}${knobBidirNote}` : "显示 / 切回 AI 应用" },
     { gesture: "按住 K1", desc: "豆包语音按住说话" },
     { gesture: "按 K2", desc: k2Desc },
-    { gesture: switchHint.label.replace("切模式", ""), desc: `切换 ${modeNames || "助手 / 切换 / 工作区"}` },
+    { gesture: knobLabel, desc: `切换 ${modeNames || "助手 / 切换 / 工作区"}${knobBidirNote}` },
   ];
 });
 
@@ -1187,6 +1211,14 @@ function onHelpWindowResize() {
             @delete-preset="onDeleteCustomPreset"
             @reset-layer="runMutation(() => bridge.resetLayer($event), '已恢复当前层默认键位')"
             @update-layer="runMutation(() => bridge.updateLayer($event))"
+            @update-layers="
+              (layers, activeIdx) =>
+                runMutation(() => bridge.updateLayers(layers, activeIdx), '已保存模式配置')
+            "
+            @set-layer-switch-mode="
+              (mode, bidir) =>
+                runMutation(() => bridge.setLayerSwitchMode(mode, bidir), '已同步切换方式')
+            "
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
             @trigger-control="(c, g) => runMutation(() => bridge.triggerControl(c, g))"
             @simulate-key-hold="(c, d) => runMutation(() => bridge.simulateKeyHold(c, d))"
