@@ -148,6 +148,9 @@ func (s *StudioService) applyDevicePrefsLocked(settings HardwareSettings) (confi
 	if settings.ScrollStep > 0 {
 		s.cfg.Device.ScrollStep = clampInt(settings.ScrollStep, 1, 12)
 	}
+	if settings.SessionSwitchDetents > 0 {
+		s.cfg.Device.SessionSwitchDetents = clampInt(settings.SessionSwitchDetents, config.MinSessionSwitchDetents, config.MaxSessionSwitchDetents)
+	}
 	s.cfg.Device.NaturalScroll = settings.NaturalScroll
 	s.cfg.Normalize()
 	return prevDev, s.cfg.Device, s.saveConfigLocked()

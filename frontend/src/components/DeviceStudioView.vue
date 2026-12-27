@@ -2,7 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
+  DEFAULT_SESSION_SWITCH_DETENTS,
   LAYER_SWITCH_OPTIONS,
+  SESSION_SWITCH_DETENTS_OPTIONS,
   describeKnobRotaryMode,
   describeLayerSwitchHint,
   detectLayerSwitchMode,
@@ -18,6 +20,7 @@ import {
   type ConcreteLayerSwitchMode,
   type ControlIndex,
   type GestureKind,
+  type HardwareSettings,
   type KeyMode,
   type KeyPreview,
   type KeymapPresetInfo,
@@ -49,6 +52,7 @@ const emit = defineEmits<{
   updateLayers: [layers: LayerConfig[], activeLayer: number];
   setLayerSwitchMode: [mode: ConcreteLayerSwitchMode, bidirectional: boolean];
   updatePtt: [ptt: PTTConfig];
+  updateHardwareSettings: [settings: HardwareSettings];
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   simulateKeyHold: [control: ControlIndex, down: boolean];
 }>();
@@ -408,6 +412,25 @@ const knobDoublePressOptions = computed<MacSelectOption[]>(() => [
   ...actionSelectOptions.value,
 ]);
 
+const knobHasSessionSwitch = computed(() => {
+  const { cw, ccw } = currentLayer.value.knob;
+  return cw === "next_session" || cw === "prev_session" || ccw === "next_session" || ccw === "prev_session";
+});
+
+const sessionSwitchDetents = computed(() => {
+  const raw = props.state.device.settings.sessionSwitchDetents;
+  return raw && raw > 0 ? raw : DEFAULT_SESSION_SWITCH_DETENTS;
+});
+
+// 仅更新会话切换旋钮灵敏度并保留已持久化的其他硬件参数
+function updateSessionSwitchDetents(detents: number) {
+  emit("updateHardwareSettings", {
+    ...props.state.device.settings,
+    sessionSwitchDetents: detents,
+  });
+  flashSaved();
+}
+
 // 返回指定按键的“按两次”动作短标签，未启用或 PTT 模式时返回空字符串
 function keyDoubleShortLabel(idx: 0 | 1 | 2): string {
   const slot = currentLayer.value.keys[idx];
@@ -496,16 +519,28 @@ function cloneLayer(): LayerConfig {
   return JSON.parse(JSON.stringify(currentLayer.value)) as LayerConfig;
 }
 
+// 根据键槽模式、动作与目标覆盖推导当前按键的简洁展示标签
+function deriveKeySlotLabel(slot: {
+  mode?: KeyMode;
+  short: ActionID;
+  targetOverride?: string;
+}): string {
+  if (slot.mode === "push_to_talk") return "按住说话 (豆包)";
+  if (slot.short === "focus" && slot.targetOverride) {
+    return props.state.targets.find((t) => t.id === slot.targetOverride)?.name || slot.targetOverride;
+  }
+  return ACTION_BY_ID[slot.short]?.shortLabel ?? slot.short;
+}
+
 // 切换当前选中物理按键的“按键动作”或“按住说话”模式
 function setKeyMode(mode: KeyMode) {
-  // Step 1: 拷贝当前层并更新指定键位模式与按住说话默认标签
+  // Step 1: 拷贝当前层并更新指定键位模式、同步标签并清理遗留双击目标覆盖
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
   next.keys[idx].mode = mode;
-  if (mode === "push_to_talk") {
-    next.keys[idx].label = "按住说话 (豆包)";
-  }
+  next.keys[idx].label = deriveKeySlotLabel(next.keys[idx]);
+  next.keys[idx].doubleTarget = undefined;
 
   // Step 2: 即时提交到后端并闪现“已保存”提示
   emit("updateLayer", next);
@@ -514,16 +549,21 @@ function setKeyMode(mode: KeyMode) {
 
 // 更新当前选中物理按键的短按、双击、长按或覆盖目标字段
 function updateKeyField(field: "short" | "double" | "long" | "targetOverride", value: string) {
-  // Step 1: 拷贝当前层并按字段类型规范化赋值
+  // Step 1: 拷贝当前层并按字段类型规范化赋值，统一清理遗留 doubleTarget 以免双击仍指向旧目标
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
+  next.keys[idx].doubleTarget = undefined;
   if (field === "targetOverride") {
     next.keys[idx].targetOverride = value || undefined;
+    next.keys[idx].label = deriveKeySlotLabel(next.keys[idx]);
   } else if (field === "double") {
     next.keys[idx].double = value === "none" ? "none" : (value as ActionID);
   } else {
     next.keys[idx][field] = value as ActionID;
+    if (field === "short") {
+      next.keys[idx].label = deriveKeySlotLabel(next.keys[idx]);
+    }
   }
 
   // Step 2: 提交层配置变更并反馈保存状态
@@ -1349,6 +1389,17 @@ function onRealTestPTTUp() {
                     :model-value="currentLayer.knob.ccw"
                     :options="actionSelectOptions"
                     @update:model-value="updateKnobField('ccw', String($event))"
+                  />
+                </div>
+
+                <div v-if="knobHasSessionSwitch" class="meso-row-compact">
+                  <div class="meso-row-title">会话切换灵敏度</div>
+                  <MacSelect
+                    test-id="knob-session-sensitivity-select"
+                    aria-label="会话切换灵敏度"
+                    :model-value="sessionSwitchDetents"
+                    :options="SESSION_SWITCH_DETENTS_OPTIONS"
+                    @update:model-value="updateSessionSwitchDetents(Number($event))"
                   />
                 </div>
 

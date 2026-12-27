@@ -93,11 +93,16 @@ func normalizeDevicePrefs(d *DevicePrefs) {
 		d.DoublePressMs = 500
 	}
 
-	// Step 2: 钳制滚动步进、指示灯模式、亮度与麦克风降噪等级。
+	// Step 2: 钳制滚动步进、会话切换旋钮灵敏度、指示灯模式、亮度与麦克风降噪等级。
 	if d.ScrollStep <= 0 {
 		d.ScrollStep = DefaultScrollStep
 	} else if d.ScrollStep > 12 {
 		d.ScrollStep = 12
+	}
+	if d.SessionSwitchDetents <= 0 {
+		d.SessionSwitchDetents = DefaultSessionSwitchDetents
+	} else if d.SessionSwitchDetents > MaxSessionSwitchDetents {
+		d.SessionSwitchDetents = MaxSessionSwitchDetents
 	}
 	if d.LEDMode > 2 {
 		d.LEDMode = 0
@@ -165,6 +170,15 @@ func normalizeSingleLayer(layer *LayerConfig, defaultDoublePress map[string]stri
 		} else {
 			layer.Keys[k].Double = kd
 		}
+		st := strings.TrimSpace(layer.Keys[k].ShortTarget)
+		lt := strings.TrimSpace(layer.Keys[k].LongTarget)
+		dt := strings.TrimSpace(layer.Keys[k].DoubleTarget)
+		if st == lt && dt != "" && dt != st {
+			dt = ""
+		}
+		layer.Keys[k].ShortTarget = st
+		layer.Keys[k].LongTarget = lt
+		layer.Keys[k].DoubleTarget = dt
 	}
 
 	// Step 2: 规范化旋钮双击动作，空值按默认层 ID 回填。

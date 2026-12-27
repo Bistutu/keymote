@@ -49,15 +49,25 @@ func TestK3ModeSwitchWorkflowPresetClampingAndFocusToggle(t *testing.T) {
 		t.Fatalf("expected Layer 1 Knob CW (next_session) NOT to be scroll-coalesced")
 	}
 
+	cw1 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	cw2 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if cw1 != nil || cw2 != nil {
+		t.Fatalf("expected first 2 CW detents absorbed at default SessionSwitchDetents=3, got cw1=%+v cw2=%+v", cw1, cw2)
+	}
 	cw := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
 	if cw == nil || !cw.OK || cw.ActionID != targets.ActionNextSession {
-		t.Fatalf("expected next_session on session-mode CW, got %+v", cw)
+		t.Fatalf("expected next_session on 3rd session-mode CW detent, got %+v", cw)
 	}
 	assertLastShortcut(t, mock, []string{"opt", "down"})
 
+	ccw1 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW})
+	ccw2 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW})
+	if ccw1 != nil || ccw2 != nil {
+		t.Fatalf("expected first 2 CCW detents absorbed at default SessionSwitchDetents=3, got ccw1=%+v ccw2=%+v", ccw1, ccw2)
+	}
 	ccw := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW})
 	if ccw == nil || !ccw.OK || ccw.ActionID != targets.ActionPrevSession {
-		t.Fatalf("expected prev_session on session-mode CCW, got %+v", ccw)
+		t.Fatalf("expected prev_session on 3rd session-mode CCW detent, got %+v", ccw)
 	}
 	assertLastShortcut(t, mock, []string{"opt", "up"})
 

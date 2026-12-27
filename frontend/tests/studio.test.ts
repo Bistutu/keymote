@@ -840,4 +840,52 @@ describe("studioHelpers", () => {
     });
     assert.equal(switched.keymapPreset, "custom");
   });
+
+  it("defaults sessionSwitchDetents to 3 and clamps updates in MockBridge", async () => {
+    const bridge = new MockBridge();
+    const initial = await bridge.getState();
+    assert.equal(initial.device.settings.sessionSwitchDetents, 3);
+
+    const updated = await bridge.updateHardwareSettings({
+      ...initial.device.settings,
+      sessionSwitchDetents: 4,
+    });
+    assert.equal(updated.device.settings.sessionSwitchDetents, 4);
+
+    const clampedHigh = await bridge.updateHardwareSettings({
+      ...updated.device.settings,
+      sessionSwitchDetents: 20,
+    });
+    assert.equal(clampedHigh.device.settings.sessionSwitchDetents, 8);
+  });
+
+  it("clears stale doubleTarget in MockBridge.updateLayer when targetOverride changes", async () => {
+    const bridge = new MockBridge();
+    await bridge.setActiveLayer(1);
+    const initial = await bridge.getState();
+    assert.equal(initial.activeTargetId, "antigravity");
+
+    // 1. 模拟遗留 doubleTarget="codex"，改为跟随当前激活目标（targetOverride=""）
+    const followLayer = JSON.parse(JSON.stringify(initial.layers[1])) as LayerConfig;
+    followLayer.keys[1].short = "send";
+    followLayer.keys[1].double = "approve";
+    followLayer.keys[1].targetOverride = undefined;
+    followLayer.keys[1].doubleTarget = "codex";
+    const afterFollow = await bridge.updateLayer(followLayer);
+    assert.equal(afterFollow.layers[1].keys[1].doubleTarget, undefined);
+
+    const dblFollow = await bridge.triggerControl(1, "double_press");
+    assert.equal(dblFollow.activities[0].targetId, "antigravity");
+
+    // 2. 模拟遗留 doubleTarget="codex"，改为固定目标 "antigravity"
+    const pinnedLayer = JSON.parse(JSON.stringify(afterFollow.layers[1])) as LayerConfig;
+    pinnedLayer.keys[1].targetOverride = "antigravity";
+    pinnedLayer.keys[1].doubleTarget = "codex";
+    await bridge.setLockedTarget("codex");
+    const afterPinned = await bridge.updateLayer(pinnedLayer);
+    assert.equal(afterPinned.layers[1].keys[1].doubleTarget, undefined);
+
+    const dblPinned = await bridge.triggerControl(1, "double_press");
+    assert.equal(dblPinned.activities[0].targetId, "antigravity");
+  });
 });

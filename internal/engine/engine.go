@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	maxActivityEntries      = 100
-	defaultPTTActivateDelay = 0                      // DarwinExecutor.ActivateApp 已内置前景轮询与 60ms 稳定等待
-	defaultPTTFocusTimeout  = 180 * time.Millisecond // 聚焦输入框最大等待时长，避免 AX 卡顿阻塞按下触发键
+	maxActivityEntries            = 100
+	defaultPTTActivateDelay       = 0                      // DarwinExecutor.ActivateApp 已内置前景轮询与 60ms 稳定等待
+	defaultPTTFocusTimeout        = 180 * time.Millisecond // 聚焦输入框最大等待时长，避免 AX 卡顿阻塞按下触发键
+	defaultSessionRotaryIdleReset = 1200 * time.Millisecond
 )
 
 // skipActivateOnlyParams 在全局前景模式下复用只读参数表，避免每次按键分配新 map。
@@ -101,10 +102,14 @@ type ActionEngine struct {
 	autoSendTimer *time.Timer
 	autoSendGen   uint64
 
-	lastFocusReturn  map[string]macos.FrontmostApp
-	lastFocusOrigin  map[string]macos.FrontmostApp
-	lastNonTargetApp macos.FrontmostApp
-	scrollActFailAt  map[string]time.Time
+	lastFocusReturn       map[string]macos.FrontmostApp
+	lastFocusOrigin       map[string]macos.FrontmostApp
+	lastNonTargetApp      macos.FrontmostApp
+	scrollActFailAt       map[string]time.Time
+	sessionRotaryDir      int
+	sessionRotaryAccum    int
+	sessionRotaryLastAt   time.Time
+	sessionRotaryResetGap time.Duration
 
 	nextSubID         int
 	subs              map[int]func(ActivityEntry)
@@ -162,6 +167,7 @@ func (e *ActionEngine) SyncConfig(cfg config.AppConfig) {
 	e.mu.Lock()
 	e.cfg = cp
 	e.activeLayer = cp.ActiveLayer
+	e.resetSessionRotaryLocked()
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
 	e.notifyDoublePressSync()
@@ -198,8 +204,16 @@ func (e *ActionEngine) SyncDevicePrefs(prefs config.DevicePrefs) {
 	} else if prefs.ScrollStep > 12 {
 		prefs.ScrollStep = 12
 	}
-	// Step 2: 写回内存配置。
+	if prefs.SessionSwitchDetents <= 0 {
+		prefs.SessionSwitchDetents = config.DefaultSessionSwitchDetents
+	} else if prefs.SessionSwitchDetents > config.MaxSessionSwitchDetents {
+		prefs.SessionSwitchDetents = config.MaxSessionSwitchDetents
+	}
+	// Step 2: 写回内存配置并在会话切换灵敏度变化时重置累计格数。
 	e.mu.Lock()
+	if e.cfg.Device.SessionSwitchDetents != prefs.SessionSwitchDetents {
+		e.resetSessionRotaryLocked()
+	}
 	e.cfg.Device = prefs
 	e.mu.Unlock()
 }
@@ -448,6 +462,7 @@ func (e *ActionEngine) SetActiveLayer(idx int) error {
 	}
 	e.activeLayer = idx
 	e.cfg.ActiveLayer = idx
+	e.resetSessionRotaryLocked()
 	e.cancelAutoSendLocked()
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
@@ -485,6 +500,7 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 	}
 	e.cfg.ActiveLayer = e.activeLayer
 	e.cfg.Normalize()
+	e.resetSessionRotaryLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	activeLayer := e.activeLayer
@@ -529,6 +545,7 @@ func (e *ActionEngine) ApplyLayerSet(layers []config.LayerConfig, presetID strin
 	if trimmed := strings.TrimSpace(presetID); trimmed != "" && e.cfg.KeymapPreset == config.PresetCustom {
 		e.cfg.KeymapPreset = trimmed
 	}
+	e.resetSessionRotaryLocked()
 	e.cancelAutoSendLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
@@ -610,6 +627,7 @@ func (e *ActionEngine) UpdateLayersWithActive(layers []config.LayerConfig, activ
 	e.activeLayer = activeLayer
 	e.cfg.ActiveLayer = activeLayer
 	e.cfg.Normalize()
+	e.resetSessionRotaryLocked()
 	e.cancelAutoSendLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
@@ -654,6 +672,7 @@ func (e *ActionEngine) ResetLayer(layerIdx int) error {
 		}
 	}
 	e.cfg.Normalize()
+	e.resetSessionRotaryLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	resolvedPreset := e.cfg.KeymapPreset
@@ -676,6 +695,7 @@ func (e *ActionEngine) ResetAllLayers() error {
 	e.activeLayer = 0
 	e.cfg.ActiveLayer = 0
 	e.cfg.Normalize()
+	e.resetSessionRotaryLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	e.mu.Unlock()
@@ -706,6 +726,49 @@ func (e *ActionEngine) cancelAutoSendLocked() {
 	}
 }
 
+// resetSessionRotaryLocked 在持锁状态下清空旋钮切换会话的方向与累计刻度。
+func (e *ActionEngine) resetSessionRotaryLocked() {
+	e.sessionRotaryDir = 0
+	e.sessionRotaryAccum = 0
+	e.sessionRotaryLastAt = time.Time{}
+}
+
+// consumeSessionRotaryDetentLocked 在持锁状态下按灵敏度阈值累加旋钮切换会话刻度，达到阈值才放行一次切换。
+func (e *ActionEngine) consumeSessionRotaryDetentLocked(action targets.ActionID, now time.Time) bool {
+	// Step 1: 读取灵敏度阈值；设为 1 时直通放行。
+	threshold := e.cfg.Device.SessionSwitchDetents
+	if threshold <= 0 {
+		threshold = config.DefaultSessionSwitchDetents
+	}
+	if threshold <= 1 {
+		e.resetSessionRotaryLocked()
+		return true
+	}
+
+	// Step 2: 方向反转或超过闲置超时间隔时重新开始计数。
+	dir := 1
+	if action == targets.ActionPrevSession {
+		dir = -1
+	}
+	resetGap := e.sessionRotaryResetGap
+	if resetGap <= 0 {
+		resetGap = defaultSessionRotaryIdleReset
+	}
+	if e.sessionRotaryDir != dir || (!e.sessionRotaryLastAt.IsZero() && now.Sub(e.sessionRotaryLastAt) > resetGap) {
+		e.sessionRotaryDir = dir
+		e.sessionRotaryAccum = 0
+	}
+
+	// Step 3: 累加本次刻度；达到阈值时清零并放行单次切换。
+	e.sessionRotaryLastAt = now
+	e.sessionRotaryAccum++
+	if e.sessionRotaryAccum < threshold {
+		return false
+	}
+	e.sessionRotaryAccum = 0
+	return true
+}
+
 // ResolveKeyPreview 计算单个物理键帽（keyIdx 0..2）在当前上下文中的动态文案与色调预览。
 func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
 	// Step 1: 读锁拷贝键槽配置与 PTT 状态，避免解锁后出现切片竞争。
@@ -731,7 +794,7 @@ func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
 	if smart, ok := buildSmartKeyPreview(shortAct, dblAct, liveStatus, subHint); ok {
 		return smart
 	}
-	return buildStaticKeyPreview(slot.Label, shortAct, subHint)
+	return buildStaticKeyPreview(slot.Label, shortAct, slot.ShortTarget, targetMgr, subHint)
 }
 
 // buildKeyPreviewSublabel 按双击优先、长按其次的策略构造键帽副标题提示文案。
@@ -846,13 +909,31 @@ func buildSmartKeyPreview(shortAct, dblAct targets.ActionID, liveStatus targets.
 	}
 }
 
-// buildStaticKeyPreview 构造常规静态动作键帽的文案与色调。
-func buildStaticKeyPreview(rawLabel string, shortAct targets.ActionID, longHint string) KeyPreview {
-	// Step 1: 计算展示文案并按动作类型映射语义色调。
+// buildStaticKeyPreview 构造常规静态动作键帽的文案与色调，自动纠偏过期的目标应用名称标签。
+func buildStaticKeyPreview(rawLabel string, shortAct targets.ActionID, shortTarget string, targetMgr *targets.TargetManager, longHint string) KeyPreview {
+	// Step 1: 计算展示文案，避免动作/目标修改后仍残留旧的应用名或"按住说话"标签。
 	label := strings.TrimSpace(rawLabel)
-	if label == "" {
+	targetID := strings.TrimSpace(shortTarget)
+	if shortAct == targets.ActionFocus {
+		if targetID != "" {
+			if targetMgr != nil {
+				if adapter, ok := targetMgr.Get(targetID); ok && strings.TrimSpace(adapter.Name()) != "" {
+					label = adapter.Name()
+				}
+			}
+			if label == "" {
+				label = targetID
+			}
+		} else if label == "" || (targetMgr != nil && targetMgr.MatchesTargetLabel(label)) {
+			label = shortActionLabel(shortAct)
+		}
+	} else if label == "" ||
+		(targetMgr != nil && targetMgr.MatchesTargetLabel(label)) ||
+		(shortAct != targets.ActionPushToTalk && strings.Contains(label, "按住说话")) {
 		label = shortActionLabel(shortAct)
 	}
+
+	// Step 2: 按动作类型映射语义色调。
 	tone := "neutral"
 	switch shortAct {
 	case targets.ActionVoiceToggle, targets.ActionDictation, targets.ActionFocus:
@@ -916,7 +997,8 @@ func (e *ActionEngine) HandleInputEventWithParams(ctx context.Context, ev au05.I
 	if ev.Simulated {
 		source = "simulator"
 	}
-	actionStr, override, pttAction, pttTarget, pttToken := e.classifyInputEvent(ev)
+	bypassDivider, _ := params["bypassRotaryDivider"].(bool)
+	actionStr, override, pttAction, pttTarget, pttToken := e.classifyInputEvent(ev, bypassDivider)
 
 	// Step 2: 优先派发按住说话开始/松开边沿或丢弃被抑制手势。
 	switch pttAction {
@@ -947,7 +1029,7 @@ const (
 )
 
 // classifyInputEvent 在互斥锁保护下完成图层绑定解析、PTT 边沿判定及防重触发手势抑制。
-func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, pttEdgeKind, string, uint64) {
+func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent, bypassDivider bool) (string, string, pttEdgeKind, string, uint64) {
 	// Step 1: 读取当前图层、PTT 判定与动作绑定。
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1002,6 +1084,7 @@ func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, p
 		return "", "", pttEdgeSwallow, "", 0
 
 	case au05.GestureShortPress, au05.GestureDoublePress:
+		e.resetSessionRotaryLocked()
 		if e.suppressGesture[ev.Control] || (e.activePTT != nil && e.activePTT.control == ev.Control) {
 			delete(e.suppressGesture, ev.Control)
 			delete(e.longSuppressed, ev.Control)
@@ -1009,9 +1092,18 @@ func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, p
 		}
 
 	case au05.GestureLongPress:
+		e.resetSessionRotaryLocked()
 		if e.suppressGesture[ev.Control] || (e.activePTT != nil && e.activePTT.control == ev.Control) {
 			e.longSuppressed[ev.Control] = true
 			return "", "", pttEdgeSwallow, "", 0
+		}
+
+	case au05.GestureRotateCW, au05.GestureRotateCCW:
+		act := targets.ActionID(actionStr)
+		if !bypassDivider && (act == targets.ActionNextSession || act == targets.ActionPrevSession) {
+			if !e.consumeSessionRotaryDetentLocked(act, e.nowFn()) {
+				return "", "", pttEdgeSwallow, "", 0
+			}
 		}
 	}
 	return actionStr, override, pttEdgeNone, "", 0

@@ -803,13 +803,15 @@ func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t
 	hs.LongPressMs = 650
 	hs.DoublePressMs = 340
 	hs.ScrollStep = 5
+	hs.SessionSwitchDetents = 4
 	hs.NaturalScroll = true
 	st, err = svc.UpdateDeviceSettings(hs)
 	if err != nil {
 		t.Fatalf("UpdateDeviceSettings: %v", err)
 	}
 	if st.Device.Settings.LongPressMs != 650 || st.Device.Settings.DoublePressMs != 340 ||
-		st.Device.Settings.ScrollStep != 5 || !st.Device.Settings.NaturalScroll {
+		st.Device.Settings.ScrollStep != 5 || st.Device.Settings.SessionSwitchDetents != 4 ||
+		!st.Device.Settings.NaturalScroll {
 		t.Fatalf("unexpected Device.Settings after update: %+v", st.Device.Settings)
 	}
 	if got := svc.au05Mgr.LongPressThreshold(); got != 650*time.Millisecond {
@@ -1216,22 +1218,35 @@ func TestStudioService_UpdateDeviceSettingsDiffOnlyHardwareWrites(t *testing.T) 
 	base := svc.cfg.Device
 	svc.mu.RUnlock()
 	feelOnly := HardwareSettings{
-		StandbySec:        base.StandbySec,
-		SleepSec:          base.SleepSec,
-		MicNoiseReduction: int(base.MicNRLevel),
-		LEDMode:           ledModeCodeToString(base.LEDMode),
-		LEDBrightness:     int(base.LEDBrightness),
-		LongPressMs:       700,
-		DoublePressMs:     360,
-		ScrollStep:        7,
-		NaturalScroll:     true,
+		StandbySec:           base.StandbySec,
+		SleepSec:             base.SleepSec,
+		MicNoiseReduction:    int(base.MicNRLevel),
+		LEDMode:              ledModeCodeToString(base.LEDMode),
+		LEDBrightness:        int(base.LEDBrightness),
+		LongPressMs:          700,
+		DoublePressMs:        360,
+		ScrollStep:           7,
+		SessionSwitchDetents: 4,
+		NaturalScroll:        true,
 	}
 	st, err := svc.UpdateDeviceSettings(feelOnly)
 	if err != nil {
 		t.Fatalf("UpdateDeviceSettings feel-only: %v", err)
 	}
-	if st.Device.Settings.ScrollStep != 7 || !st.Device.Settings.NaturalScroll {
+	if st.Device.Settings.ScrollStep != 7 || st.Device.Settings.SessionSwitchDetents != 4 || !st.Device.Settings.NaturalScroll {
 		t.Fatalf("expected gesture-feel fields saved, got %+v", st.Device.Settings)
+	}
+	// Verify UI SimulateInput bypasses session rotary divider even when SessionSwitchDetents=4.
+	if _, err := svc.ApplyKeymapPreset(config.PresetK3ModeSwitch); err != nil {
+		t.Fatalf("ApplyKeymapPreset(k3_mode_switch): %v", err)
+	}
+	if _, err := svc.SetLayer(1); err != nil {
+		t.Fatalf("SetLayer(1): %v", err)
+	}
+	svc.ClearActivities()
+	simSt, err := svc.SimulateInput(int(au05.ControlKnobCW), "rotate_cw")
+	if err != nil || len(simSt.Activities) == 0 || simSt.Activities[0].ActionID != targets.ActionNextSession {
+		t.Fatalf("expected SimulateInput rotate_cw to bypass divider and fire next_session immediately, err=%v acts=%+v", err, simSt.Activities)
 	}
 	if got := svc.au05Mgr.State().Brightness; got != 17 {
 		t.Fatalf("feel-only update must NOT write Brightness EEPROM; expected 17, got %d", got)
@@ -2224,5 +2239,76 @@ func TestStudioService_SnapshotPreservesHardwareZeroStandbySleep(t *testing.T) {
 	if st.Device.Settings.StandbySec != 0 || st.Device.Settings.SleepSec != 0 {
 		t.Fatalf("expected snapshot to preserve hardware 0 standby/sleep, got standby=%d sleep=%d",
 			st.Device.Settings.StandbySec, st.Device.Settings.SleepSec)
+	}
+}
+
+// TestStudioService_Layer1K2TargetOverrideAndPreviewRegression 复现切换层 K2 由 Codex 改为跟随当前目标/Antigravity 后预览与双击均不再残留 Codex。
+func TestStudioService_Layer1K2TargetOverrideAndPreviewRegression(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+	mockExec.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	svc.targetMgr.HandleFrontmostApp(mockExec.Frontmost)
+
+	st, err := svc.SetLayer(1)
+	if err != nil {
+		t.Fatalf("SetLayer(1): %v", err)
+	}
+
+	// 1. Edit K2 to set Double="approve" while TargetOverride="codex".
+	l1 := st.Layers[1]
+	l1.Keys[1].Double = "approve"
+	l1.Keys[1].TargetOverride = "codex"
+	st, err = svc.UpdateLayerKeymap(l1)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap step 1: %v", err)
+	}
+	if got := st.Layers[1].Keys[1].DoubleTarget; got != "" {
+		t.Fatalf("expected DoubleTarget cleared (inherits ShortTarget), got %q", got)
+	}
+
+	// 2. Simulate legacy corrupted state with stale DoubleTarget="codex", then change to send + follow active ("").
+	l1 = st.Layers[1]
+	l1.Keys[1].Short = "send"
+	l1.Keys[1].Double = "approve"
+	l1.Keys[1].TargetOverride = ""
+	l1.Keys[1].DoubleTarget = "codex"
+	st, err = svc.UpdateLayerKeymap(l1)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap step 2: %v", err)
+	}
+	if st.Layers[1].Keys[1].DoubleTarget != "" {
+		t.Fatalf("expected stale DoubleTarget cleared on save, got %q", st.Layers[1].Keys[1].DoubleTarget)
+	}
+	if st.KeyPreviews[1].Label != "发送" {
+		t.Fatalf("expected stale Codex preview healed to 发送, got %+v", st.KeyPreviews[1])
+	}
+
+	svc.ClearActivities()
+	stShort, err := svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	if err != nil || len(stShort.Activities) == 0 || stShort.Activities[0].TargetID != "antigravity" {
+		t.Fatalf("expected K2 short_press to target active antigravity, err=%v acts=%+v", err, stShort.Activities)
+	}
+	svc.ClearActivities()
+	stDbl, err := svc.SimulateInput(int(au05.ControlKey2), "double_press")
+	if err != nil || len(stDbl.Activities) == 0 || stDbl.Activities[0].TargetID != "antigravity" {
+		t.Fatalf("expected K2 double_press to target active antigravity (never codex), err=%v acts=%+v", err, stDbl.Activities)
+	}
+
+	// 3. Change TargetOverride to "antigravity" (even with stale DoubleTarget="codex" in payload) -> both target antigravity.
+	l1 = st.Layers[1]
+	l1.Keys[1].TargetOverride = "antigravity"
+	l1.Keys[1].DoubleTarget = "codex"
+	st, err = svc.UpdateLayerKeymap(l1)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap step 3: %v", err)
+	}
+	svc.ClearActivities()
+	stShort2, err := svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	if err != nil || len(stShort2.Activities) == 0 || stShort2.Activities[0].TargetID != "antigravity" {
+		t.Fatalf("expected K2 short_press to target antigravity, err=%v acts=%+v", err, stShort2.Activities)
+	}
+	svc.ClearActivities()
+	stDbl2, err := svc.SimulateInput(int(au05.ControlKey2), "double_press")
+	if err != nil || len(stDbl2.Activities) == 0 || stDbl2.Activities[0].TargetID != "antigravity" {
+		t.Fatalf("expected K2 double_press to target antigravity, err=%v acts=%+v", err, stDbl2.Activities)
 	}
 }

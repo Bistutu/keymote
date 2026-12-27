@@ -30,7 +30,7 @@ func (s *StudioService) SimulateInput(control int, gesture string) (StudioState,
 		Simulated:   true,
 		Timestamp:   time.Now().UTC(),
 	}
-	s.actionEngine.HandleInputEvent(ctx, ev)
+	s.actionEngine.HandleInputEventWithParams(ctx, ev, map[string]any{"bypassRotaryDivider": true})
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
@@ -268,7 +268,7 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 
 // buildKeySlotsFromView 将前端提交的 KeySlotView 列表规范化为 config.KeySlotConfig 切片。
 func buildKeySlotsFromView(views []KeySlotView) []config.KeySlotConfig {
-	// Step 1: 逐槽位校验模式、双击默认值与目标覆盖字段。
+	// Step 1: 逐槽位校验模式、双击默认值与统一目标覆盖字段（DoubleTarget 留空以继承 ShortTarget）。
 	out := make([]config.KeySlotConfig, 0, len(views))
 	for _, k := range views {
 		mode := strings.TrimSpace(k.Mode)
@@ -279,19 +279,16 @@ func buildKeySlotsFromView(views []KeySlotView) []config.KeySlotConfig {
 		if kd == "" || strings.EqualFold(kd, "none") {
 			kd = "none"
 		}
-		dblTarget := strings.TrimSpace(k.DoubleTarget)
-		if dblTarget == "" {
-			dblTarget = k.TargetOverride
-		}
+		targetOverride := strings.TrimSpace(k.TargetOverride)
 		out = append(out, config.KeySlotConfig{
 			Label:        k.Label,
 			Mode:         mode,
 			Short:        k.Short,
 			Double:       kd,
 			Long:         k.Long,
-			ShortTarget:  k.TargetOverride,
-			DoubleTarget: dblTarget,
-			LongTarget:   k.TargetOverride,
+			ShortTarget:  targetOverride,
+			DoubleTarget: "",
+			LongTarget:   targetOverride,
 		})
 	}
 	return out

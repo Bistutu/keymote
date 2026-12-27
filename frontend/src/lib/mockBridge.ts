@@ -715,7 +715,11 @@ export class MockBridge implements StudioBridge {
   async updateLayer(layer: LayerConfig): Promise<StudioState> {
     const idx = this.state.layers.findIndex((item) => item.index === layer.index);
     if (idx >= 0) {
-      this.state.layers[idx] = JSON.parse(JSON.stringify(layer)) as LayerConfig;
+      const cloned = JSON.parse(JSON.stringify(layer)) as LayerConfig;
+      for (const slot of cloned.keys) {
+        slot.doubleTarget = undefined;
+      }
+      this.state.layers[idx] = cloned;
       this.state.keymapPreset = "custom";
     }
     return this.emit();
@@ -728,10 +732,11 @@ export class MockBridge implements StudioBridge {
       throw new Error(`模式数量必须在 ${MIN_KEYMAP_LAYERS} 到 ${MAX_KEYMAP_LAYERS} 之间`);
     }
 
-    // Step 2: 深拷贝并规整连续索引，钳位活动层并记录修改活动
+    // Step 2: 深拷贝并规整连续索引，清理遗留 doubleTarget，钳位活动层并记录修改活动
     const normalized = (JSON.parse(JSON.stringify(layers)) as LayerConfig[]).map((layer, idx) => ({
       ...layer,
       index: idx,
+      keys: layer.keys.map((slot) => ({ ...slot, doubleTarget: undefined })) as LayerConfig["keys"],
     }));
     this.state.layers = normalized;
     this.state.activeLayer = Math.max(0, Math.min(normalized.length - 1, Math.floor(activeLayer)));
@@ -1082,10 +1087,16 @@ export class MockBridge implements StudioBridge {
 
   // 更新设备硬件与手势参数
   async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
+    const rawDetents = settings.sessionSwitchDetents;
+    const nextDetents =
+      typeof rawDetents === "number" && rawDetents > 0
+        ? Math.max(1, Math.min(8, Math.round(rawDetents)))
+        : (this.state.device.settings.sessionSwitchDetents ?? 3);
     this.state.device.settings = {
       ...this.state.device.settings,
       ...settings,
       micNoiseReduction: Math.max(0, Math.min(2, settings.micNoiseReduction)),
+      sessionSwitchDetents: nextDetents,
     };
     return this.emit();
   }

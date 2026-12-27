@@ -651,6 +651,22 @@ func (m *TargetManager) Get(id string) (TargetAdapter, bool) {
 	return a, ok
 }
 
+// MatchesTargetLabel 判断给定文案是否等于任一已注册目标的 ID 或显示名称（忽略大小写，零分配）。
+func (m *TargetManager) MatchesTargetLabel(label string) bool {
+	trimmed := strings.TrimSpace(label)
+	if trimmed == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for id, a := range m.adapters {
+		if strings.EqualFold(id, trimmed) || strings.EqualFold(a.Name(), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
 // TestTarget 校验目标可达性并尝试将其窗口置前，返回清晰的可读反馈或错误。
 func (m *TargetManager) TestTarget(ctx context.Context, id string) (string, error) {
 	// Step 1: 查找目标并对 CLI 目标检查依赖进程是否存活。

@@ -119,7 +119,7 @@ func TestStudioService_SixBuiltinPresetsK3DoubleTapAndDiscreteRotary(t *testing.
 	}
 
 	// 5. Real K3 single tap switches to Session mode (Layer 1) with clear HUD,
-	//    then 3 queued CW detents fire 3 clean next_session steps (discrete 1:1 stepping!).
+	//    then default SessionSwitchDetents=3 divides 3 CW + 3 CCW -> 1 next_session + 1 prev_session.
 	svc.ClearActivities()
 	_ = popHUDs()
 	svc.au05Mgr.SimulateDown(au05.ControlKey3)
@@ -144,15 +144,18 @@ func TestStudioService_SixBuiltinPresetsK3DoubleTapAndDiscreteRotary(t *testing.
 	for i := 0; i < 3; i++ {
 		svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW, Simulated: true, Timestamp: time.Now().UTC()}
 	}
-	svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW, Simulated: true, Timestamp: time.Now().UTC()}
+	for i := 0; i < 3; i++ {
+		svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW, Simulated: true, Timestamp: time.Now().UTC()}
+	}
 
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(svc.GetSnapshot().Activities) >= 4 {
+		if len(svc.GetSnapshot().Activities) >= 2 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	time.Sleep(80 * time.Millisecond)
 	nextCount, prevCount := 0, 0
 	for _, a := range svc.GetSnapshot().Activities {
 		if a.ActionID == targets.ActionNextSession && a.OK {
@@ -162,8 +165,40 @@ func TestStudioService_SixBuiltinPresetsK3DoubleTapAndDiscreteRotary(t *testing.
 			prevCount++
 		}
 	}
+	if nextCount != 1 || prevCount != 1 {
+		t.Fatalf("expected default SessionSwitchDetents=3 to fire 1 next_session + 1 prev_session for 3 CW + 3 CCW, got next=%d prev=%d", nextCount, prevCount)
+	}
+
+	// Setting SessionSwitchDetents=1 restores 1:1 discrete rotary stepping (3 CW + 1 CCW -> 3 next + 1 prev).
+	hs1 := svc.GetSnapshot().Device.Settings
+	hs1.SessionSwitchDetents = 1
+	if _, err := svc.UpdateDeviceSettings(hs1); err != nil {
+		t.Fatalf("UpdateDeviceSettings SessionSwitchDetents=1: %v", err)
+	}
+	svc.ClearActivities()
+	for i := 0; i < 3; i++ {
+		svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW, Simulated: true, Timestamp: time.Now().UTC()}
+	}
+	svc.inputCh <- au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW, Simulated: true, Timestamp: time.Now().UTC()}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(svc.GetSnapshot().Activities) >= 4 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	nextCount, prevCount = 0, 0
+	for _, a := range svc.GetSnapshot().Activities {
+		if a.ActionID == targets.ActionNextSession && a.OK {
+			nextCount++
+		}
+		if a.ActionID == targets.ActionPrevSession && a.OK {
+			prevCount++
+		}
+	}
 	if nextCount != 3 || prevCount != 1 {
-		t.Fatalf("expected discrete rotary detents to fire 3 next_session + 1 prev_session, got next=%d prev=%d", nextCount, prevCount)
+		t.Fatalf("expected discrete rotary detents at sensitivity=1 to fire 3 next_session + 1 prev_session, got next=%d prev=%d", nextCount, prevCount)
 	}
 
 	// 6. Knob press focus toggle-back (Finder -> Antigravity -> Finder).

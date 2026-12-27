@@ -27,7 +27,11 @@ func resolveLayerBinding(layer config.LayerConfig, control au05.ControlID, gestu
 		case au05.GestureShortPress:
 			return strings.TrimSpace(slot.Short), strings.TrimSpace(slot.ShortTarget)
 		case au05.GestureDoublePress:
-			return slot.EffectiveDouble(), strings.TrimSpace(slot.DoubleTarget)
+			dt := strings.TrimSpace(slot.DoubleTarget)
+			if dt == "" {
+				dt = strings.TrimSpace(slot.ShortTarget)
+			}
+			return slot.EffectiveDouble(), dt
 		case au05.GestureLongPress:
 			if strings.TrimSpace(slot.Long) != "" {
 				return strings.TrimSpace(slot.Long), strings.TrimSpace(slot.LongTarget)

@@ -700,15 +700,18 @@ func (s *StudioService) runInputWorker(workerCtx context.Context) {
 		steps, nextPending := s.coalesceRotaryBurst(ev)
 		pending = nextPending
 
-		// Step 3: 带 5 秒超时派发给动作引擎执行，并触发合流状态广播。
+		// Step 3: 带 5 秒超时派发给动作引擎执行，并仅在实际产生动作或非旋转事件时触发状态广播。
 		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
+		var entry *engine.ActivityEntry
 		if steps > 1 {
-			s.actionEngine.HandleInputEventWithParams(ctx, ev, map[string]any{"steps": steps})
+			entry = s.actionEngine.HandleInputEventWithParams(ctx, ev, map[string]any{"steps": steps})
 		} else {
-			s.actionEngine.HandleInputEvent(ctx, ev)
+			entry = s.actionEngine.HandleInputEvent(ctx, ev)
 		}
 		cancel()
-		s.requestBroadcast()
+		if entry != nil || !ev.Control.IsRotary() {
+			s.requestBroadcast()
+		}
 	}
 }
 
