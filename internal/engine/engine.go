@@ -91,8 +91,10 @@ type ActionEngine struct {
 	pttActivateWait time.Duration
 	pttFocusTimeout time.Duration
 
-	activePTT       *activePTTSession
-	heldPTTControls map[au05.ControlID]bool
+	activePTT          *activePTTSession
+	pendingPTTTokens   map[au05.ControlID]uint64
+	pendingPTTCanceled map[uint64]bool
+	heldPTTControls    map[au05.ControlID]bool
 	suppressGesture map[au05.ControlID]bool
 	longSuppressed  map[au05.ControlID]bool
 
@@ -131,7 +133,9 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		nowFn:           time.Now,
 		pttActivateWait: defaultPTTActivateDelay,
 		pttFocusTimeout: defaultPTTFocusTimeout,
-		heldPTTControls: make(map[au05.ControlID]bool),
+		heldPTTControls:    make(map[au05.ControlID]bool),
+		pendingPTTTokens:   make(map[au05.ControlID]uint64),
+		pendingPTTCanceled: make(map[uint64]bool),
 		suppressGesture: make(map[au05.ControlID]bool),
 		longSuppressed:  make(map[au05.ControlID]bool),
 		lastFocusReturn: make(map[string]macos.FrontmostApp),
@@ -561,29 +565,60 @@ func (e *ActionEngine) IsScrollRotaryEvent(ev au05.InputEvent) bool {
 	return act == targets.ActionScrollUp || act == targets.ActionScrollDown
 }
 
-// ResetLayer 将指定图层（0..2）恢复为出厂默认映射并持久化。
-func (e *ActionEngine) ResetLayer(layerIdx int) error {
-	// Step 1: 校验图层索引并释放活跃 PTT 会话。
-	defaults := config.DefaultLayers()
-	if layerIdx < 0 || layerIdx >= len(defaults) {
-		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, len(defaults))
+// resolvePresetDefaultLayers 优先按预设标识、其次按当前图层 ID 序列匹配内置默认层，未命中时回退经典默认。
+func resolvePresetDefaultLayers(presetID string, layers []config.LayerConfig) []config.LayerConfig {
+	// Step 1: 显式内置预设 ID 直接返回对应默认层。
+	if presetLayers, ok := config.PresetLayers(presetID); ok && len(presetLayers) > 0 {
+		return presetLayers
 	}
+	// Step 2: 编辑单键后 KeymapPreset 会变为 custom，按层数与层 ID 序列精确还原所属内置场景。
+	for _, preset := range config.BuiltinKeymapPresets() {
+		if len(preset.Layers) != len(layers) {
+			continue
+		}
+		matched := true
+		for i := range layers {
+			if strings.TrimSpace(preset.Layers[i].ID) != strings.TrimSpace(layers[i].ID) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return preset.Layers
+		}
+	}
+	return config.DefaultLayers()
+}
+
+// ResetLayer 将指定图层恢复为当前预设（或经典默认）的对应层定义并持久化。
+func (e *ActionEngine) ResetLayer(layerIdx int) error {
+	// Step 1: 释放活跃 PTT 并校验图层索引处于当前预设层数范围内。
 	e.releaseActivePTTPreserveHeld(context.Background())
 
-	// Step 2: 恢复目标图层默认配置并持久化。
+	// Step 2: 按当前预设恢复目标层默认配置（不向 2 层预设追加第 3 层）并持久化。
 	e.mu.Lock()
-	for len(e.cfg.Layers) <= layerIdx {
-		e.cfg.Layers = append(e.cfg.Layers, defaults[len(e.cfg.Layers)])
+	if layerIdx < 0 || layerIdx >= len(e.cfg.Layers) {
+		curLen := len(e.cfg.Layers)
+		e.mu.Unlock()
+		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, curLen)
+	}
+	defaults := resolvePresetDefaultLayers(e.cfg.KeymapPreset, e.cfg.Layers)
+	if layerIdx >= len(defaults) {
+		defLen := len(defaults)
+		e.mu.Unlock()
+		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, defLen)
 	}
 	e.cfg.Layers[layerIdx] = defaults[layerIdx]
 	e.cfg.Normalize()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
+	resolvedPreset := e.cfg.KeymapPreset
 	e.mu.Unlock()
 	e.notifyDoublePressSync()
 
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.Layers = layersCopy
+		c.KeymapPreset = resolvedPreset
 	})
 }
 
@@ -747,6 +782,8 @@ func buildSmartKeyPreview(shortAct, dblAct targets.ActionID, liveStatus targets.
 			sub := "等待审批"
 			if dblAct == targets.ActionSmartCancel || dblAct == targets.ActionReject {
 				sub = "等待审批 · 双击拒绝"
+			} else if dblAct == targets.ActionAppendSend {
+				sub = "等待审批 · 双击追加"
 			}
 			return KeyPreview{Label: "批准操作", Sublabel: sub, ActionID: targets.ActionApprove, Tone: "warning"}, true
 		}
@@ -840,7 +877,7 @@ func (e *ActionEngine) HandleInputEventWithParams(ctx context.Context, ev au05.I
 	// Step 2: 优先派发按住说话开始/松开边沿或丢弃被抑制手势。
 	switch pttAction {
 	case pttEdgeStart:
-		entry := e.startPTT(ctx, source, ev.Control, pttTarget)
+		entry := e.startPTT(ctx, source, ev.Control, pttTarget, pttToken)
 		return &entry
 	case pttEdgeStop:
 		return e.releasePTTSession(ctx, pttToken, "key_up", true)
@@ -892,10 +929,15 @@ func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, p
 			e.resumePTTFromReleaseTailLocked(e.activePTT, ev.Control)
 			return "", "", pttEdgeSwallow, "", 0
 		}
+		pendingTok := e.seq.Add(1)
+		if e.pendingPTTTokens == nil {
+			e.pendingPTTTokens = make(map[au05.ControlID]uint64)
+		}
+		e.pendingPTTTokens[ev.Control] = pendingTok
 		e.heldPTTControls[ev.Control] = true
 		e.suppressGesture[ev.Control] = true
 		delete(e.longSuppressed, ev.Control)
-		return "", "", pttEdgeStart, targetOverride, 0
+		return "", "", pttEdgeStart, targetOverride, pendingTok
 
 	case au05.GestureUp:
 		delete(e.heldPTTControls, ev.Control)
@@ -905,6 +947,13 @@ func (e *ActionEngine) classifyInputEvent(ev au05.InputEvent) (string, string, p
 		}
 		if e.activePTT != nil && e.activePTT.control == ev.Control {
 			return "", "", pttEdgeStop, "", e.activePTT.token
+		}
+		if pendingTok, ok := e.pendingPTTTokens[ev.Control]; ok {
+			delete(e.pendingPTTTokens, ev.Control)
+			if e.pendingPTTCanceled == nil {
+				e.pendingPTTCanceled = make(map[uint64]bool)
+			}
+			e.pendingPTTCanceled[pendingTok] = true
 		}
 		return "", "", pttEdgeSwallow, "", 0
 

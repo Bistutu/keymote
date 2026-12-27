@@ -2177,3 +2177,36 @@ func TestPTTFocusTimeoutDoesNotAbortHoldKeyDown(t *testing.T) {
 	}
 	_ = eng.HandleInputEvent(context.Background(), au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 }
+
+// TestWaitingApprovalPreviewShowsAppendSendAndConcurrentUpBeforeStart verifies K2 preview preserves
+// the double-tap append hint during waiting_approval and a GestureUp arriving before startPTT cancels HoldKeyDown.
+func TestWaitingApprovalPreviewShowsAppendSendAndConcurrentUpBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+
+	// Step 1: waiting_approval 下 classic_three_layer K2 应保留 "等待审批 · 双击追加" 副标题。
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusWaitingApproval, Source: "hook"})
+	prev := eng.ResolveKeyPreview(0, 1)
+	if prev.Label != "批准操作" || prev.Sublabel != "等待审批 · 双击追加" {
+		t.Fatalf("expected waiting_approval K2 preview 批准操作 / 等待审批 · 双击追加, got %+v", prev)
+	}
+
+	// Step 2: 模拟 GestureDown 释放锁后、startPTT 尚未执行前就到达 GestureUp。
+	mock.ResetCalls()
+	_, _, kind, targetOverride, tok := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if kind != pttEdgeStart || tok == 0 {
+		t.Fatalf("expected pttEdgeStart with nonzero token, got kind=%v tok=%d", kind, tok)
+	}
+	_, _, upKind, _, _ := eng.classifyInputEvent(au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if upKind != pttEdgeSwallow {
+		t.Fatalf("expected pttEdgeSwallow for pre-start GestureUp, got %v", upKind)
+	}
+	entry := eng.startPTT(ctx, "hardware", au05.ControlKey1, targetOverride, tok)
+	if !entry.OK || eng.PTTActive() {
+		t.Fatalf("expected pre-canceled startPTT to abort cleanly, got entry=%+v active=%v", entry, eng.PTTActive())
+	}
+	if got := countMethodCalls(mock.RecordedCalls(), "HoldKeyDown"); got != 0 {
+		t.Fatalf("expected 0 HoldKeyDown calls when GestureUp arrived before startPTT, got %d", got)
+	}
+}

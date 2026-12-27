@@ -1426,3 +1426,136 @@ func TestWorkBuddyBuiltinProfileMetadataCycleAndHook(t *testing.T) {
 		t.Fatalf("unexpected status after /v1/hook/workbuddy: %+v", st)
 	}
 }
+
+// TestAppendSendUsesTargetSendShortcut verifies Zed and custom non-return send profiles double-tap their own send shortcut.
+func TestAppendSendUsesTargetSendShortcut(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mock.Running["dev.zed.Zed"] = true
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "dev.zed.Zed", Name: "Zed"})
+
+	// Step 1: 校验内置 Zed 适配器执行 append_send 时连续发送两次 cmd+return 且间隔 >=100ms。
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+	zed, ok := mgr.Get("zed")
+	if !ok {
+		t.Fatalf("expected built-in zed adapter")
+	}
+	mock.ResetCalls()
+	start := time.Now()
+	if err := zed.ExecuteAction(ctx, ActionAppendSend, nil); err != nil {
+		t.Fatalf("zed append_send failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	assertTwoShortcutCalls(t, mock, []string{"cmd", "return"}, elapsed)
+
+	// Step 2: 校验未显式配置 append_send 的自定义档案自动继承自身 send 快捷键。
+	customSpec := config.ProfileSpec{
+		ID:           "custom-cmd-ret",
+		Name:         "Custom CmdRet",
+		Match:        config.MatchRule{BundleIDs: []string{"com.example.custom"}, ProcessNames: []string{"Custom"}},
+		Activation:   config.ActivationConfig{ActivateBeforeAction: false},
+		Actions:      map[string]config.ActionSpec{"send": {Type: "shortcut", Keys: []string{"cmd", "return"}}},
+	}
+	customAdapter := NewProfileAdapter(customSpec, "custom", AdapterCaps{CustomEditable: true}, mock)
+	mock.ResetCalls()
+	start = time.Now()
+	if err := customAdapter.ExecuteAction(ctx, ActionAppendSend, nil); err != nil {
+		t.Fatalf("custom append_send failed: %v", err)
+	}
+	elapsed = time.Since(start)
+	assertTwoShortcutCalls(t, mock, []string{"cmd", "return"}, elapsed)
+}
+
+// assertTwoShortcutCalls 断言执行器记录了恰好两次目标快捷键调用且总耗时不低于 100ms。
+func assertTwoShortcutCalls(t *testing.T, mock *macos.MockExecutor, wantKeys []string, elapsed time.Duration) {
+	t.Helper()
+	count := 0
+	for _, c := range mock.RecordedCalls() {
+		if c.Method != "SendShortcut" {
+			continue
+		}
+		got, _ := c.Args[0].([]string)
+		if len(got) != len(wantKeys) {
+			t.Fatalf("SendShortcut = %v, want %v", got, wantKeys)
+		}
+		for i := range wantKeys {
+			if got[i] != wantKeys[i] {
+				t.Fatalf("SendShortcut = %v, want %v", got, wantKeys)
+			}
+		}
+		count++
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 SendShortcut calls (%v), got %d", wantKeys, count)
+	}
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("expected >=100ms gap between append_send shortcuts, got %v", elapsed)
+	}
+}
+
+// TestHookInstallerCursorDedupeAndMarkerBoundaries verifies duplicate Cursor hooks are collapsed and prefix URLs never collide.
+func TestHookInstallerCursorDedupeAndMarkerBoundaries(t *testing.T) {
+	home := t.TempDir()
+	cursorPath := filepath.Join(home, ".cursor", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(cursorPath), 0o700); err != nil {
+		t.Fatalf("mkdir .cursor: %v", err)
+	}
+	// Step 1: 写入两条重复 Cursor 钩子及一条共享前缀的自定义钩子。
+	seed := `{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {"command": "curl -sS http://127.0.0.1:17865/v1/hook/cursor >/dev/null 2>&1 || true", "timeout": 2},
+      {"command": "curl -sS http://127.0.0.1:17860/v1/hook/cursor >/dev/null 2>&1 || true", "timeout": 2},
+      {"command": "curl -sS http://127.0.0.1:17865/v1/hook/cursor-custom >/dev/null 2>&1 || true", "timeout": 2}
+    ]
+  }
+}`
+	if err := os.WriteFile(cursorPath, []byte(seed), 0o600); err != nil {
+		t.Fatalf("write seed cursor hooks: %v", err)
+	}
+
+	// Step 2: 验证端口前缀 1786 不会误判 17865 为已安装，且安装/卸载只操作精确的 cursor 钩子。
+	port1786, err := NewHookInstaller(home, func() string { return "http://127.0.0.1:1786" })
+	if err != nil {
+		t.Fatalf("NewHookInstaller(1786): %v", err)
+	}
+	for _, st := range port1786.CheckHooks() {
+		if st.TargetID == "cursor" && st.Installed {
+			t.Fatalf("port 1786 falsely matched port 17865 hook URL")
+		}
+	}
+
+	inst, err := NewHookInstaller(home, func() string { return "http://127.0.0.1:17865" })
+	if err != nil {
+		t.Fatalf("NewHookInstaller(17865): %v", err)
+	}
+	if _, err := inst.InstallHook("cursor"); err != nil {
+		t.Fatalf("InstallHook(cursor): %v", err)
+	}
+	raw, _ := os.ReadFile(cursorPath)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal cursor hooks: %v", err)
+	}
+	stops := doc["hooks"].(map[string]any)["stop"].([]any)
+	if len(stops) != 2 {
+		t.Fatalf("expected 2 stop hooks (1 deduped cursor + 1 cursor-custom), got %d: %s", len(stops), string(raw))
+	}
+	if !entryContainsMarker(stops[1], "/v1/hook/cursor-custom") || entryContainsMarker(stops[1], "/v1/hook/cursor") {
+		t.Fatalf("boundary check failed on cursor-custom entry: %+v", stops[1])
+	}
+
+	// Step 3: 卸载 cursor 后必须完整保留 cursor-custom。
+	if _, err := inst.UninstallHook("cursor"); err != nil {
+		t.Fatalf("UninstallHook(cursor): %v", err)
+	}
+	rawAfter, _ := os.ReadFile(cursorPath)
+	if !strings.Contains(string(rawAfter), "/v1/hook/cursor-custom") {
+		t.Fatalf("UninstallHook(cursor) removed sibling cursor-custom hook: %s", string(rawAfter))
+	}
+	if entryContainsMarker(string(rawAfter), "/v1/hook/cursor") {
+		t.Fatalf("UninstallHook(cursor) left cursor hook behind: %s", string(rawAfter))
+	}
+}

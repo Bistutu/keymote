@@ -281,12 +281,16 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 	if action == ActionFocusInput {
 		return a.executeFocusInput(ctx, skipActivate, params)
 	}
-	// Step 4: 查找声明式动作或通用回退规格并派发执行。
+	// Step 4: 查找声明式动作或通用回退规格（append_send 优先复用目标 send 快捷键）并派发执行。
 	spec, ok := a.spec.Actions[string(action)]
 	if !ok {
-		spec, ok = fallbackActionSpec(action)
-		if !ok {
-			return fmt.Errorf("target %q does not support action %q", a.spec.ID, action)
+		if action == ActionAppendSend {
+			spec = resolveAppendSendSpec(a.spec.Actions)
+		} else {
+			spec, ok = fallbackActionSpec(action)
+			if !ok {
+				return fmt.Errorf("target %q does not support action %q", a.spec.ID, action)
+			}
 		}
 	}
 	return a.executeSpecDepth(ctx, spec, action != ActionFocus && !skipActivate, 0, params)
@@ -694,6 +698,23 @@ func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (St
 		Source:    "api",
 		UpdatedAt: time.Now(),
 	}, true
+}
+
+// resolveAppendSendSpec 优先复用目标声明的 send 快捷键构造双连发序列，未定义时回退 return。
+func resolveAppendSendSpec(actions map[string]config.ActionSpec) config.ActionSpec {
+	// Step 1: 读取目标原生 send 快捷键（如 Zed 为 cmd+return），否则回退 return。
+	keys := []string{"return"}
+	if sendSpec, ok := actions[string(ActionSend)]; ok && strings.EqualFold(strings.TrimSpace(sendSpec.Type), "shortcut") && len(sendSpec.Keys) > 0 {
+		keys = append([]string(nil), sendSpec.Keys...)
+	}
+	// Step 2: 构造 Step 0 携带 120ms post-step 延迟的双连发序列。
+	return config.ActionSpec{
+		Type: "sequence",
+		Steps: []config.ActionSpec{
+			{Type: "shortcut", Keys: keys, DelayMs: 120},
+			{Type: "shortcut", Keys: append([]string(nil), keys...)},
+		},
+	}
 }
 
 // fallbackActionSpec 为未显式定义某动作的自定义或内置档案提供通用 macOS 快捷键回退。

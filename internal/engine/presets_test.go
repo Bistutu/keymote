@@ -99,3 +99,48 @@ func TestK3ModeSwitchWorkflowPresetClampingAndFocusToggle(t *testing.T) {
 		t.Fatalf("expected error for unknown keymap preset")
 	}
 }
+
+// TestResetLayerRespectsActivePresetAndDoesNotExpand verifies ResetLayer restores the active preset layer
+// and rejects out-of-range indices on 2-layer presets instead of appending classic layer 3.
+func TestResetLayerRespectsActivePresetAndDoesNotExpand(t *testing.T) {
+	eng, _, _ := setupTestEngine(t)
+
+	for _, presetID := range []string{config.PresetK3DualMode, config.PresetDeepReadingFocus, config.PresetTerminalWorkflow} {
+		// Step 1: 应用 2 层预设并篡改第 0 层与第 1 层按键。
+		if err := eng.ApplyKeymapPreset(presetID); err != nil {
+			t.Fatalf("ApplyKeymapPreset(%s): %v", presetID, err)
+		}
+		orig, ok := config.PresetLayers(presetID)
+		if !ok || len(orig) != 2 {
+			t.Fatalf("expected 2 layers for %s, ok=%v len=%d", presetID, ok, len(orig))
+		}
+		mutated := eng.Layers()
+		mutated[0].Keys[1].Short = string(targets.ActionCommandPalette)
+		mutated[1].Keys[2].Long = string(targets.ActionCommandPalette)
+		if err := eng.UpdateLayers(mutated); err != nil {
+			t.Fatalf("UpdateLayers(%s): %v", presetID, err)
+		}
+
+		// Step 2: 逐层执行 ResetLayer 应恢复为对应预设默认层，且层数始终保持为 2。
+		if err := eng.ResetLayer(0); err != nil {
+			t.Fatalf("ResetLayer(0) on %s: %v", presetID, err)
+		}
+		if got := eng.Layers(); len(got) != 2 || got[0].ID != orig[0].ID || got[0].Keys[1].Short != orig[0].Keys[1].Short {
+			t.Fatalf("ResetLayer(0) on %s did not restore preset layer 0: got=%+v want=%+v", presetID, got, orig)
+		}
+		if err := eng.ResetLayer(1); err != nil {
+			t.Fatalf("ResetLayer(1) on %s: %v", presetID, err)
+		}
+		if got := eng.Layers(); len(got) != 2 || got[1].ID != orig[1].ID || got[1].Keys[2].Long != orig[1].Keys[2].Long {
+			t.Fatalf("ResetLayer(1) on %s did not restore preset layer 1: got=%+v want=%+v", presetID, got, orig)
+		}
+
+		// Step 3: 对 2 层预设调用 ResetLayer(2) 应报错且不得追加经典第 3 层。
+		if err := eng.ResetLayer(2); err == nil {
+			t.Fatalf("expected ResetLayer(2) error on 2-layer preset %s", presetID)
+		}
+		if got := len(eng.Layers()); got != 2 {
+			t.Fatalf("expected layer count to remain 2 after rejected ResetLayer(2) on %s, got %d", presetID, got)
+		}
+	}
+}
