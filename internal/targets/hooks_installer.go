@@ -407,7 +407,7 @@ func dedupeAndMergeMatcherList(list []any, marker string, entry map[string]any, 
 	return deduped
 }
 
-// mergeCursorHooks 幂等合并 Cursor 扁平数组结构的事件钩子。
+// mergeCursorHooks 幂等合并 Cursor 扁平数组结构的事件钩子并去重历史重复条目。
 func mergeCursorHooks(root map[string]any, events []string, marker string, entry map[string]any) {
 	// Step 1: 确保 root["hooks"] 存在。
 	hooksMap, ok := root["hooks"].(map[string]any)
@@ -415,34 +415,65 @@ func mergeCursorHooks(root map[string]any, events []string, marker string, entry
 		hooksMap = map[string]any{}
 		root["hooks"] = hooksMap
 	}
-	// Step 2: 逐事件原地替换或追加 Keymote 钩子。
+	// Step 2: 逐事件就地替换首条命中条目并剔除其余重复 Keymote 钩子。
 	for _, ev := range events {
 		var list []any
 		if existing, ok := hooksMap[ev].([]any); ok {
 			list = existing
 		}
 		replaced := false
-		for i, item := range list {
+		deduped := make([]any, 0, len(list)+1)
+		for _, item := range list {
 			if entryContainsMarker(item, marker) {
-				list[i] = deepCopyMap(entry)
-				replaced = true
-				break
+				if !replaced {
+					deduped = append(deduped, deepCopyMap(entry))
+					replaced = true
+				}
+				continue
 			}
+			deduped = append(deduped, item)
 		}
 		if !replaced {
-			list = append(list, deepCopyMap(entry))
+			deduped = append(deduped, deepCopyMap(entry))
 		}
-		hooksMap[ev] = list
+		hooksMap[ev] = deduped
 	}
 }
 
-// entryContainsMarker 通过 JSON 序列化检查任意钩子条目是否包含指定 Keymote 标记。
+// isHookMarkerBoundary 判断标记尾部字符是否为合法分隔边界（防止前缀 URL 或目标 ID 误匹配）。
+func isHookMarkerBoundary(b byte) bool {
+	switch b {
+	case '"', '\'', '\\', ' ', '\t', '\r', '\n', '>', ';', '&', '|', ')', '}', ']':
+		return true
+	default:
+		return false
+	}
+}
+
+// entryContainsMarker 通过 JSON 序列化并校验尾部边界，检查钩子条目是否精确包含指定标记。
 func entryContainsMarker(entry any, marker string) bool {
+	// Step 1: 校验非空标记并序列化条目为 JSON 字符串。
+	if marker == "" {
+		return false
+	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(raw), marker)
+	haystack := string(raw)
+	// Step 2: 逐个扫描命中位置，仅当尾部到达结尾或合法分隔符时视为精确匹配。
+	offset := 0
+	for {
+		idx := strings.Index(haystack[offset:], marker)
+		if idx < 0 {
+			return false
+		}
+		end := offset + idx + len(marker)
+		if end == len(haystack) || isHookMarkerBoundary(haystack[end]) {
+			return true
+		}
+		offset = offset + idx + 1
+	}
 }
 
 // deepCopyMap 保留 json.Number 精度地深拷贝通用 map 对象。

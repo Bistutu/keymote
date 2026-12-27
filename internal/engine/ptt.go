@@ -23,10 +23,14 @@ type pttTargetPlan struct {
 }
 
 // startPTT 启动一次按住说话（Push-to-Talk）会话：解析目标、可选聚焦与切换输入法，并按下触发修饰键。
-func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05.ControlID, targetOverride string) ActivityEntry {
-	// Step 1: 释放旧会话并在锁内登记待激活会话，确保中途松键可立即中止。
+func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05.ControlID, targetOverride string, pendingTokens ...uint64) ActivityEntry {
+	// Step 1: 解析可选预占位令牌，释放旧会话并在锁内登记待激活会话，确保中途松键可立即中止。
+	var pendingToken uint64
+	if len(pendingTokens) > 0 {
+		pendingToken = pendingTokens[0]
+	}
 	e.releaseActivePTTPreserveHeld(ctx)
-	pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait := e.beginPendingPTTSession(ctx, source, control)
+	pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait, preCanceled := e.beginPendingPTTSession(ctx, source, control, pendingToken)
 
 	entry := ActivityEntry{
 		ID:          e.nextID(),
@@ -38,6 +42,11 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		ActionID:    targets.ActionPushToTalk,
 		ActionLabel: actionLabel(targets.ActionPushToTalk),
 		OK:          true,
+	}
+	if preCanceled {
+		entry.Message = "按住说话在触发前已松开"
+		e.appendActivity(entry)
+		return entry
 	}
 	if e.exec == nil {
 		e.clearPendingPTTSession(sess, true)
@@ -86,30 +95,48 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 	return e.commitPTTHoldSession(sess, entry, pttCfg, plan.primaryBundleID, details)
 }
 
-// beginPendingPTTSession 在锁内初始化待确认的 PTT 会话与可取消上下文。
+// beginPendingPTTSession 在锁内消费预占位令牌并初始化待确认的 PTT 会话与可取消上下文。
 func (e *ActionEngine) beginPendingPTTSession(
 	ctx context.Context,
 	source string,
 	control au05.ControlID,
-) (context.Context, *activePTTSession, config.PTTConfig, bool, int, time.Duration) {
-	// Step 1: 取消待执行的自动发送定时器并快照当前 PTT/路由配置。
+	pendingToken uint64,
+) (context.Context, *activePTTSession, config.PTTConfig, bool, int, time.Duration, bool) {
+	// Step 1: 检查并发松键/安全释放是否已提前取消本次预占位令牌。
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	layerIdx := e.activeLayer
+	if pendingToken != 0 {
+		if e.pendingPTTTokens[control] == pendingToken {
+			delete(e.pendingPTTTokens, control)
+		}
+		if e.pendingPTTCanceled[pendingToken] {
+			delete(e.pendingPTTCanceled, pendingToken)
+			delete(e.heldPTTControls, control)
+			delete(e.suppressGesture, control)
+			delete(e.longSuppressed, control)
+			return nil, nil, config.PTTConfig{}, false, layerIdx, 0, true
+		}
+	}
+
+	// Step 2: 取消待执行的自动发送定时器并快照当前 PTT/路由配置。
 	e.cancelAutoSendLocked()
 	pttCfg := e.cfg.PTT
 	pttCfg.TriggerKeys = append([]string(nil), e.cfg.PTT.TriggerKeys...)
 	autoJump := e.cfg.AutoJumpOnKey
-	layerIdx := e.activeLayer
 	activateWait := e.pttActivateWait
 
-	// Step 2: 登记 pending 会话，使并发松键可立即感知并取消。
+	// Step 3: 登记 pending 会话，使并发松键可立即感知并取消。
 	maxHold := time.Duration(pttCfg.MaxHoldSec) * time.Second
 	if maxHold <= 0 {
 		maxHold = time.Duration(config.DefaultPTTMaxHoldSec) * time.Second
 	}
 	pttCtx, cancelFn := context.WithCancel(ctx)
-	token := e.seq.Add(1)
+	token := pendingToken
+	if token == 0 {
+		token = e.seq.Add(1)
+	}
 	sess := &activePTTSession{
 		control:       control,
 		source:        source,
@@ -124,7 +151,7 @@ func (e *ActionEngine) beginPendingPTTSession(
 		held:          false,
 	}
 	e.activePTT = sess
-	return pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait
+	return pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait, false
 }
 
 // clearPendingPTTSession 清理尚未进入按住状态的 pending 会话，并在失败时按需重置抑制表。
@@ -740,9 +767,17 @@ func (e *ActionEngine) scheduleAutoSend(delay time.Duration, expectedBundleID st
 	e.mu.Unlock()
 }
 
-// ResetHeldControls 清空所有已追踪的按住 PTT 控件与手势抑制状态（用于断连/休眠/退出）。
+// ResetHeldControls 清空所有已追踪的按住 PTT 控件、预占位令牌与手势抑制状态（用于断连/休眠/退出）。
 func (e *ActionEngine) ResetHeldControls() {
+	// Step 1: 锁内将所有待启动的 PTT 预占位令牌标记为取消，并清空按住与抑制映射。
 	e.mu.Lock()
+	for ctrl, tok := range e.pendingPTTTokens {
+		if e.pendingPTTCanceled == nil {
+			e.pendingPTTCanceled = make(map[uint64]bool)
+		}
+		e.pendingPTTCanceled[tok] = true
+		delete(e.pendingPTTTokens, ctrl)
+	}
 	clear(e.heldPTTControls)
 	clear(e.suppressGesture)
 	clear(e.longSuppressed)

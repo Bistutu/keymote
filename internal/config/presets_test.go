@@ -272,3 +272,34 @@ func TestCustomKeymapPresetStoreExportImportAndSecurity(t *testing.T) {
 		t.Fatalf("expected 0 custom presets after delete, got %+v err=%v", afterDel, err)
 	}
 }
+
+// TestNewPresetsRestoreDefaultKnobDoublePress verifies the 4 new v0.5.4 layer IDs restore default knob double-presses when omitted.
+func TestNewPresetsRestoreDefaultKnobDoublePress(t *testing.T) {
+	cases := []struct {
+		presetID string
+		wantDbl  [2]string
+	}{
+		{PresetDeepReadingFocus, [2]string{"toggle_sidebar", "quick_switcher"}},
+		{PresetTerminalWorkflow, [2]string{"command_palette", "quick_switcher"}},
+	}
+	for _, tc := range cases {
+		// Step 1: 清空每层旋钮双击字段以模拟旧配置缺省。
+		layers, ok := PresetLayers(tc.presetID)
+		if !ok || len(layers) != 2 {
+			t.Fatalf("PresetLayers(%s) failed: ok=%v len=%d", tc.presetID, ok, len(layers))
+		}
+		layers[0].Knob.DoublePress = ""
+		layers[1].Knob.DoublePress = ""
+
+		// Step 2: 规范化后应准确回填默认双击绑定并重新识别为对应内置预设。
+		cfg := DefaultConfig()
+		cfg.Layers = layers
+		cfg.Normalize()
+		if cfg.Layers[0].Knob.DoublePress != tc.wantDbl[0] || cfg.Layers[1].Knob.DoublePress != tc.wantDbl[1] {
+			t.Fatalf("%s doublePress = [%q, %q], want %v", tc.presetID, cfg.Layers[0].Knob.DoublePress, cfg.Layers[1].Knob.DoublePress, tc.wantDbl)
+		}
+		if cfg.KeymapPreset != tc.presetID {
+			t.Fatalf("%s detected as %q after Normalize", tc.presetID, cfg.KeymapPreset)
+		}
+	}
+}

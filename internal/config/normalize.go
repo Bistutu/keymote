@@ -129,6 +129,10 @@ func normalizeLayers(layers []LayerConfig) []LayerConfig {
 		"voice-switcher":   "toggle_follow_mode",
 		"agent-dispatch":   "toggle_follow_mode",
 		"agent-scroll":     "next_session",
+		"deep-read":        "toggle_sidebar",
+		"read-jump":        "quick_switcher",
+		"term-debug":       "command_palette",
+		"term-sessions":    "quick_switcher",
 	}
 
 	// Step 2: 逐层补齐 3 个物理按键槽位与旋钮双击默认项。

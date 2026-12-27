@@ -300,8 +300,15 @@ func zedProfileSpec() config.ProfileSpec {
 			"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "\\"}},
 			"voice_toggle":    {Type: "dictation"},
 			"dictation":       {Type: "dictation"},
-			"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},
-			"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
+			"send": {Type: "shortcut", Keys: []string{"cmd", "return"}},
+			"append_send": {
+				Type: "sequence",
+				Steps: []config.ActionSpec{
+					{Type: "shortcut", Keys: []string{"cmd", "return"}, DelayMs: 120},
+					{Type: "shortcut", Keys: []string{"cmd", "return"}},
+				},
+			},
+			"approve": {Type: "shortcut", Keys: []string{"cmd", "return"}},
 			"reject":          {Type: "shortcut", Keys: []string{"escape"}},
 			"stop":            {Type: "shortcut", Keys: []string{"escape"}},
 			"new_chat":        {Type: "shortcut", Keys: []string{"ctrl", "n"}},
