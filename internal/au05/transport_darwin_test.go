@@ -100,3 +100,53 @@ func TestIOKitTransportEnqueueEventEvictsOldestPreservesConnAndNewest(t *testing
 		t.Fatalf("eviction failed: sawUnplug=%v sawNewest=%v sawOldest=%v (want true, true, false)", sawUnplug, sawNewest, sawOldest)
 	}
 }
+
+// TestIOKitTransportHandleRemovedStopsRunLoop 验证拔出 AU05 时 handleRemoved 立即调用 cfRunLoopStop 结束 30 秒阻塞等待。
+func TestIOKitTransportHandleRemovedStopsRunLoop(t *testing.T) {
+	// Step 1: 注入记录 cfRunLoopStop 调用参数的轻量伪造 darwinHIDAPI。
+	const (
+		fakeRL    uintptr = 0x1001
+		fakeDev   uintptr = 0x2002
+		fakeIFace uintptr = 0x3003
+	)
+	var (
+		stopCalls int
+		stoppedRL uintptr
+	)
+	api := &darwinHIDAPI{
+		ioHIDDeviceRegisterInputReportCallback: func(uintptr, uintptr, int64, uintptr, uintptr) {},
+		ioHIDDeviceRegisterRemovalCallback:     func(uintptr, uintptr, uintptr) {},
+		ioHIDDeviceUnscheduleFromRunLoop:       func(uintptr, uintptr, uintptr) {},
+		ioHIDDeviceClose:                       func(uintptr, uint32) int32 { return kIOReturnSuccess },
+		cfRelease:                              func(uintptr) {},
+		cfRunLoopStop: func(rl uintptr) {
+			stopCalls++
+			stoppedRL = rl
+		},
+	}
+	tr := &IOKitTransport{
+		api:          api,
+		runLoop:      fakeRL,
+		device:       fakeDev,
+		seizedIface2: fakeIFace,
+		dispatchCh:   make(chan hidDispatchEvent, 4),
+		stopCh:       make(chan struct{}),
+	}
+
+	// Step 2: 模拟设备拔出并校验句柄清零、断连事件入队且立即唤醒 RunLoop。
+	tr.handleRemoved(fakeDev)
+	if stopCalls != 1 || stoppedRL != fakeRL {
+		t.Fatalf("expected cfRunLoopStop(0x%x) called once, got calls=%d rl=0x%x", fakeRL, stopCalls, stoppedRL)
+	}
+	if tr.device != 0 || tr.seizedIface2 != 0 {
+		t.Fatalf("expected device handles cleared, got dev=0x%x iface2=0x%x", tr.device, tr.seizedIface2)
+	}
+	select {
+	case ev := <-tr.dispatchCh:
+		if ev.kind != hidEventConn || ev.connected {
+			t.Fatalf("expected disconnect event, got %+v", ev)
+		}
+	default:
+		t.Fatalf("expected disconnect event enqueued")
+	}
+}

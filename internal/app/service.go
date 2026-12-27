@@ -82,11 +82,15 @@ type StudioService struct {
 	offlineReleaseTimer *time.Timer
 	offlineReleaseGen   uint64
 	audioWarmupFailed   bool
+	hasAudioConnState   bool
+	lastAudioConnected  bool
+	lastAudioOnline     bool
 
 	workerCancel   context.CancelFunc
 	workerWG       sync.WaitGroup
 	broadcastSigCh chan struct{}
 	inputCh        chan au05.InputEvent
+	audioSyncCh    chan au05.DeviceState
 	ledMu          sync.Mutex
 	pendingLED     au05.LEDMode
 	hasPendingLED  bool
@@ -227,6 +231,7 @@ func buildStudioServiceInstance(
 		rawSubs:         make(map[int]func([]byte)),
 		broadcastSigCh:      make(chan struct{}, 1),
 		inputCh:             make(chan au05.InputEvent, inputQueueDepth),
+		audioSyncCh:         make(chan au05.DeviceState, 1),
 		ledSigCh:            make(chan struct{}, 1),
 		offlineReleaseGrace: defaultOfflineReleaseGrace,
 	}

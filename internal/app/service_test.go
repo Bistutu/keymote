@@ -1995,3 +1995,234 @@ func TestStudioService_AudioHijackHUDThrottled(t *testing.T) {
 	}
 	hudMu.Unlock()
 }
+
+// TestStudioService_StartAfterCloseAndCancelledCtxNoResurrect 验证退出竞态不会复活已关闭或已取消的 StudioService。
+func TestStudioService_StartAfterCloseAndCancelledCtxNoResurrect(t *testing.T) {
+	// Step 1: 预取消上下文调用 StartService 应直接返回错误且不启动服务。
+	dir1 := t.TempDir()
+	svc1, err := NewStudioService(ServiceOptions{
+		ConfigDir:        dir1,
+		HookHomeDir:      dir1,
+		HookPort:         0,
+		Executor:         macos.NewMockExecutor(),
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := StartService(svc1, cancelCtx); err == nil {
+		t.Fatalf("expected StartService with cancelled context to fail")
+	}
+	if svc1.GetSnapshot().HookServerRunning {
+		t.Fatalf("expected HookServerRunning=false after cancelled start")
+	}
+
+	// Step 2: CloseService 后再次 StartService 不应重新打开 Hook 服务或硬件连接。
+	svc2, _ := newTestStudioService(t)
+	if err := CloseService(svc2); err != nil {
+		t.Fatalf("CloseService: %v", err)
+	}
+	if err := StartService(svc2, context.Background()); err != nil {
+		t.Fatalf("StartService after CloseService returned unexpected err: %v", err)
+	}
+	svc2.mu.RLock()
+	closed, started, hookRunning := svc2.closed, svc2.started, svc2.hookRunning
+	svc2.mu.RUnlock()
+	if !closed || started || hookRunning || svc2.au05Mgr.State().Connected {
+		t.Fatalf("expected closed service to stay closed, got closed=%v started=%v hook=%v conn=%v",
+			closed, started, hookRunning, svc2.au05Mgr.State().Connected)
+	}
+}
+
+// TestStudioService_AutoSelectAU05MicSkipsKeyEdges 验证 AutoSelectAU05Mic 不会在每次按键按下/抬起时同步触发 CoreAudio HAL 枚举。
+func TestStudioService_AutoSelectAU05MicSkipsKeyEdges(t *testing.T) {
+	// Step 1: 开启 AutoSelectAU05Mic 并让服务消费初始连接/在线边沿。
+	svc, mockExec := newTestStudioService(t)
+	mockExec.AudioInputs = hijackedAU05AudioSummary()
+	ptt := svc.GetSnapshot().PTT
+	ptt.AutoSelectAU05Mic = true
+	if _, err := svc.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mockExec.ResetCalls()
+
+	// Step 2: 连续触发 5 组按键按下/抬起，断言 InspectAudioInputs 不在按键热路径被调用。
+	for i := 0; i < 5; i++ {
+		svc.au05Mgr.SimulateDown(au05.ControlKey2)
+		time.Sleep(10 * time.Millisecond)
+		svc.au05Mgr.SimulateUp(au05.ControlKey2)
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "InspectAudioInputs" {
+			t.Fatalf("unexpected synchronous InspectAudioInputs during key press/release edges")
+		}
+	}
+}
+
+// TestStudioService_ImportConfigReleasesPTTAndSyncsWarmup 验证 ImportConfig 切换传输模式前释放 PTT 并重新收敛预热状态。
+func TestStudioService_ImportConfigReleasesPTTAndSyncsWarmup(t *testing.T) {
+	// Step 1: 导出当前虚拟模式配置并修改为关闭 MicWarmupEnabled 且切换为 hardware 模式。
+	svc, mockExec := newTestStudioService(t)
+	raw, err := svc.ExportConfig()
+	if err != nil {
+		t.Fatalf("ExportConfig: %v", err)
+	}
+	var bundle map[string]any
+	if err := json.Unmarshal([]byte(raw), &bundle); err != nil {
+		t.Fatalf("unmarshal bundle: %v", err)
+	}
+	cfgMap := bundle["config"].(map[string]any)
+	devMap := cfgMap["device"].(map[string]any)
+	devMap["transportMode"] = "hardware"
+	pttMap := cfgMap["ptt"].(map[string]any)
+	pttMap["micWarmupEnabled"] = false
+	modified, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("marshal modified bundle: %v", err)
+	}
+
+	// Step 2: 激活 PTT（按住 Key1）并开启模拟预热状态，随后导入配置包。
+	if _, err := svc.SimulateKeyHold(int(au05.ControlKey1), true); err != nil {
+		t.Fatalf("SimulateKeyHold down: %v", err)
+	}
+	if !svc.GetSnapshot().PTTActive {
+		t.Fatalf("expected PTTActive=true before ImportConfig")
+	}
+	_, _ = mockExec.StartAU05AudioWarmup()
+	mockExec.ResetCalls()
+
+	st, err := svc.ImportConfig(string(modified))
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if st.PTTActive {
+		t.Fatalf("expected active PTT released during ImportConfig transport switch")
+	}
+	if mockExec.IsAU05AudioWarmupActive() {
+		t.Fatalf("expected audio warmup stopped after importing micWarmupEnabled=false")
+	}
+	var sawKeyUp bool
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "HoldKeyUp" {
+			sawKeyUp = true
+			break
+		}
+	}
+	if !sawKeyUp {
+		t.Fatalf("expected HoldKeyUp call before transport switch in ImportConfig")
+	}
+}
+
+// failOnceBrightnessTransport 拦截首次亮度写入以模拟 USB HID 超时，后续恢复正常。
+type failOnceBrightnessTransport struct {
+	*au05.VirtualTransport
+	mu         sync.Mutex
+	failNext   bool
+	writeCalls int
+}
+
+// SendReport 在 failNext 为真时对 OpBrightness 写帧注入单次错误。
+func (f *failOnceBrightnessTransport) SendReport(report [au05.ReportSize]byte) error {
+	var pt [au05.PlaintextSize]byte
+	if err := au05.DecodeReportInto(&pt, report[:]); err == nil {
+		fr := au05.ParseFrame(pt)
+		if fr.Cmd == au05.CmdDevice && fr.Group == au05.OpBrightness.Group && fr.Op == au05.OpBrightness.Op && fr.Access == au05.AccessWrite {
+			f.mu.Lock()
+			f.writeCalls++
+			shouldFail := f.failNext
+			f.failNext = false
+			f.mu.Unlock()
+			if shouldFail {
+				return errors.New("simulated HID write timeout")
+			}
+		}
+	}
+	return f.VirtualTransport.SendReport(report)
+}
+
+// TestStudioService_UpdateDeviceSettingsRevertsFailedRegisterForRetry 验证连接态硬件写入失败时回滚对应字段，重试可再次下发 HID 写入。
+func TestStudioService_UpdateDeviceSettingsRevertsFailedRegisterForRetry(t *testing.T) {
+	// Step 1: 注入单次失败的虚拟传输层并启动 StudioService。
+	dir := t.TempDir()
+	ft := &failOnceBrightnessTransport{VirtualTransport: au05.NewVirtualTransport(), failNext: true}
+	svc, err := NewStudioService(ServiceOptions{
+		ConfigDir:        dir,
+		HookHomeDir:      dir,
+		HookPort:         0,
+		Executor:         macos.NewMockExecutor(),
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	svc.au05Mgr = au05.NewManager(au05.ManagerOptions{
+		InitialMode:       au05.ModeVirtual,
+		HeartbeatInterval: 200 * time.Millisecond,
+		TelemetryInterval: 5 * time.Second,
+		RequestTimeout:    300 * time.Millisecond,
+		VirtualFactory:    func() *au05.VirtualTransport { return ft.VirtualTransport },
+		HardwareFactory:   func() au05.DeviceTransport { return ft },
+	})
+	svc.registerSubscriptions()
+	if err := svc.au05Mgr.SetMode(au05.ModeAuto); err != nil {
+		t.Fatalf("SetMode(auto): %v", err)
+	}
+	if err := StartService(svc, context.Background()); err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) && !svc.au05Mgr.State().Connected {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Step 2: 首次写入亮度 55 失败，断言配置已回滚为旧值 80。
+	cur := svc.GetSnapshot().Device.Settings
+	cur.LEDBrightness = 55
+	if _, err := svc.UpdateDeviceSettings(cur); err == nil {
+		t.Fatalf("expected first UpdateDeviceSettings brightness write to fail")
+	}
+	svc.mu.RLock()
+	cfgAfterFail := svc.cfg.Device.LEDBrightness
+	svc.mu.RUnlock()
+	if cfgAfterFail != 80 {
+		t.Fatalf("expected failed brightness reverted to 80, got %d", cfgAfterFail)
+	}
+
+	// Step 3: 重试相同载荷，断言再次发送 HID 写入且成功更新硬件亮度为 55。
+	st, err := svc.UpdateDeviceSettings(cur)
+	if err != nil {
+		t.Fatalf("expected retry UpdateDeviceSettings to succeed, got %v", err)
+	}
+	ft.mu.Lock()
+	writes := ft.writeCalls
+	ft.mu.Unlock()
+	if writes != 2 || st.Device.Settings.LEDBrightness != 55 {
+		t.Fatalf("expected 2 brightness write attempts and value 55, got writes=%d brightness=%d", writes, st.Device.Settings.LEDBrightness)
+	}
+}
+
+// TestStudioService_SnapshotPreservesHardwareZeroStandbySleep 验证硬件读回 0（禁用）待机/休眠时长时快照不被配置旧值覆盖。
+func TestStudioService_SnapshotPreservesHardwareZeroStandbySleep(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	ctx := context.Background()
+	if err := svc.au05Mgr.SetStandbySeconds(ctx, 0); err != nil {
+		t.Fatalf("SetStandbySeconds(0): %v", err)
+	}
+	if err := svc.au05Mgr.SetSleepSeconds(ctx, 0); err != nil {
+		t.Fatalf("SetSleepSeconds(0): %v", err)
+	}
+	st := svc.GetSnapshot()
+	if st.Device.Settings.StandbySec != 0 || st.Device.Settings.SleepSec != 0 {
+		t.Fatalf("expected snapshot to preserve hardware 0 standby/sleep, got standby=%d sleep=%d",
+			st.Device.Settings.StandbySec, st.Device.Settings.SleepSec)
+	}
+}

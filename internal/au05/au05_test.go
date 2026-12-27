@@ -1243,3 +1243,106 @@ func TestManagerOnRecognizedInputDispatchesInputBeforeState(t *testing.T) {
 		t.Fatalf("expected empty PressedControls on up state emit, got %v", upCopy)
 	}
 }
+
+// TestManagerStartAfterCloseReturnsError 验证 Manager 关闭后再次 Start 不会复活已关闭实例。
+func TestManagerStartAfterCloseReturnsError(t *testing.T) {
+	mgr := NewManager(ManagerOptions{InitialMode: ModeVirtual})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := mgr.Start(); err == nil {
+		t.Fatalf("expected Start() after Close() to fail")
+	}
+	mgr.mu.Lock()
+	closed, started := mgr.closed, mgr.started
+	mgr.mu.Unlock()
+	if !closed || started {
+		t.Fatalf("expected closed=true started=false after failed restart, got closed=%v started=%v", closed, started)
+	}
+}
+
+// TestManagerTracksStandbyAndSleepReadFlags 验证待机/休眠值为 0（禁用）时仍正确标记为已读取，并在断连后复位。
+func TestManagerTracksStandbyAndSleepReadFlags(t *testing.T) {
+	mgr := NewManager(ManagerOptions{
+		InitialMode:       ModeVirtual,
+		HeartbeatInterval: 200 * time.Millisecond,
+		TelemetryInterval: 5 * time.Second,
+		RequestTimeout:    300 * time.Millisecond,
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if st.StandbyRead && st.SleepRead {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	ctx := context.Background()
+	if err := mgr.SetStandbySeconds(ctx, 0); err != nil {
+		t.Fatalf("SetStandbySeconds(0): %v", err)
+	}
+	if err := mgr.SetSleepSeconds(ctx, 0); err != nil {
+		t.Fatalf("SetSleepSeconds(0): %v", err)
+	}
+	st := mgr.State()
+	if !st.StandbyRead || st.StandbySeconds != 0 || !st.SleepRead || st.SleepSeconds != 0 {
+		t.Fatalf("expected read flags true with 0 values, got standby=(%v,%d) sleep=(%v,%d)",
+			st.StandbyRead, st.StandbySeconds, st.SleepRead, st.SleepSeconds)
+	}
+	if err := mgr.SafeDisconnect(); err != nil {
+		t.Fatalf("SafeDisconnect: %v", err)
+	}
+	st = mgr.State()
+	if st.StandbyRead || st.SleepRead {
+		t.Fatalf("expected read flags reset on disconnect, got standbyRead=%v sleepRead=%v", st.StandbyRead, st.SleepRead)
+	}
+}
+
+// TestGestureRecognizerStaleDoubleTimerIgnoredBeforeDueAt 验证 Reset 后短敲击不会被复用定时器的过期零代次回调提前派发单击。
+func TestGestureRecognizerStaleDoubleTimerIgnoredBeforeDueAt(t *testing.T) {
+	// Step 1: 使用可控虚拟时钟创建识别器并启用 Key1 双击窗口。
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	var events []InputEvent
+	rec := NewGestureRecognizer(450*time.Millisecond, func(ev InputEvent) {
+		events = append(events, ev)
+	})
+	rec.nowFn = func() time.Time { return now }
+	rec.SetDoublePressWindow(260 * time.Millisecond)
+	rec.SetDoublePressEnabled(ControlKey1, true)
+	rec.Reset()
+
+	// Step 2: 执行一次短于防抖窗口（5ms < 20ms）的轻触，挂起双击等待定时器。
+	rec.HandleRaw(ControlKey1, true, 0x70, false)
+	now = now.Add(5 * time.Millisecond)
+	rec.HandleRaw(ControlKey1, false, 0x70, false)
+
+	// Step 3: 模拟旧的复用定时器回调在到期前（expectedGen=0）抢先执行，断言不会提前派发 GestureShortPress。
+	now = now.Add(50 * time.Millisecond)
+	rec.firePendingSingle(ControlKey1, 0)
+	for _, ev := range events {
+		if ev.Gesture == GestureShortPress {
+			t.Fatalf("stale doubleTimer callback fired ShortPress early at +50ms: %+v", events)
+		}
+	}
+
+	// Step 4: 推进时钟越过双击窗口后再次触发，断言正常补发 GestureShortPress。
+	now = now.Add(220 * time.Millisecond)
+	rec.firePendingSingle(ControlKey1, 0)
+	var shortCount int
+	for _, ev := range events {
+		if ev.Gesture == GestureShortPress {
+			shortCount++
+		}
+	}
+	if shortCount != 1 {
+		t.Fatalf("expected exactly 1 ShortPress after dueAt, got %d (%+v)", shortCount, events)
+	}
+}

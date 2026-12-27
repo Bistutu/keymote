@@ -606,6 +606,10 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 	}
 	t.ioMu.Unlock()
 	t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false})
+	// 立即唤醒 CFRunLoopRunInMode，避免拔出接收器后最长卡住 30 秒才开始重连扫描。
+	if rl != 0 && api != nil {
+		api.cfRunLoopStop(rl)
+	}
 }
 
 // handleInputReport 从非 GC 缓冲区复制入站厂商 HID 报文，标准化 0x55 前缀后入队分发。

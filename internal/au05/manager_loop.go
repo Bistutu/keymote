@@ -52,6 +52,7 @@ func (m *Manager) activateModeLocked(mode TransportMode) error {
 	m.state.Mode, m.state.ActiveTransport = mode, tr.Name()
 	m.state.Connected, m.state.DeviceOnline, m.state.SoftwareOnline = false, false, false
 	m.state.BatteryPercent, m.state.BatteryVoltageMV, m.state.Charging = -1, 0, false
+	m.state.StandbyRead, m.state.SleepRead = false, false
 	m.state.Interface2Seized = false
 	m.state.InputMonitoringGranted, m.state.InputMonitoringStatus = access.Granted, access.Status
 	m.state.LastError, m.state.UpdatedAt = "", time.Now()
@@ -112,6 +113,7 @@ func (m *Manager) teardownTransportLocked(sendOffline bool) {
 	m.transport, m.virtual = nil, nil
 	m.state.Connected, m.state.DeviceOnline, m.state.SoftwareOnline = false, false, false
 	m.state.BatteryPercent, m.state.BatteryVoltageMV, m.state.Charging = -1, 0, false
+	m.state.StandbyRead, m.state.SleepRead = false, false
 	m.state.Interface2Seized = false
 	m.state.PressedControls = []ControlID{}
 	m.state.UpdatedAt = time.Now()
@@ -139,6 +141,7 @@ func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err er
 		m.state.Interface2Seized = false
 		m.state.DeviceOnline, m.state.SoftwareOnline = false, false
 		m.state.BatteryPercent, m.state.BatteryVoltageMV, m.state.Charging = -1, 0, false
+		m.state.StandbyRead, m.state.SleepRead = false, false
 		m.state.PressedControls = []ControlID{}
 	}
 	if err != nil {
@@ -490,8 +493,10 @@ func (m *Manager) applySettingsReplyLocked(op OpKey, pt [PlaintextSize]byte) {
 		}
 	case OpStandbyTime:
 		m.state.StandbySeconds = ParseU32LEPayload(pt)
+		m.state.StandbyRead = true
 	case OpSleepTime:
 		m.state.SleepSeconds = ParseU32LEPayload(pt)
+		m.state.SleepRead = true
 	case OpMicNoiseReduction:
 		raw := make([]uint8, 4)
 		copy(raw, pt[4:8])

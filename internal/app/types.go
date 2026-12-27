@@ -248,7 +248,9 @@ type deviceVisibleKey struct {
 	sn               string
 	hint             string
 	standbySec       uint32
+	standbyRead      bool
 	sleepSec         uint32
+	sleepRead        bool
 	nrLevel          int
 	ledMode          au05.LEDMode
 	brightness       int
@@ -280,7 +282,9 @@ func makeDeviceVisibleKey(dev au05.DeviceState) deviceVisibleKey {
 		sn:               dev.DeviceSN,
 		hint:             dev.ConnectionHint,
 		standbySec:       dev.StandbySeconds,
+		standbyRead:      dev.StandbyRead,
 		sleepSec:         dev.SleepSeconds,
+		sleepRead:        dev.SleepRead,
 		nrLevel:          dev.NoiseReductionLevel,
 		ledMode:          dev.LEDMode,
 		brightness:       dev.Brightness,

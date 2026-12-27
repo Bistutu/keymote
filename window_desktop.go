@@ -97,8 +97,11 @@ func (rt *desktopRuntime) onAppReady() {
 	rt.initTray()
 	rt.registerHUDCallback()
 
-	// Step 3: 在后台协程启动 StudioService，确保主窗口首帧零阻塞渲染。
+	// Step 3: 在后台协程启动 StudioService，确保主窗口首帧零阻塞渲染（退出中跳过启动）。
 	go func() {
+		if rt.quitting.Load() {
+			return
+		}
 		if err := app.StartService(rt.svc, rt.appCtx); err != nil {
 			log.Printf("studio service start warning: %v", err)
 		}
