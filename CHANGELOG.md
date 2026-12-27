@@ -4,6 +4,35 @@ All notable changes to **Keymote** (formerly Vibe Key Studio) will be documented
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-27
+
+### Fixed
+
+- **硬件、macOS 与服务稳定性修复 (PR #9)**：
+  - USB 拔出时在 `handleRemoved` 立即调用 `cfRunLoopStop` 退出 30 秒 RunLoop 等待，恢复即时重连扫描。
+  - 修复启动期退出导致已关闭 `StudioService` / `au05.Manager` 被复活的竞态问题。
+  - 将 CoreAudio HAL 音频预热与自动选麦移出 HID 按键边沿路径，仅在 `Connected`/`DeviceOnline` 变化时异步合并触发。
+  - `ImportConfig` 切换传输模式前先执行 `ReleaseActivePTT`，并清理预热失败标记、失效音频缓存及同步预热状态。
+  - 连接状态下硬件寄存器写入失败时回滚对应配置字段（不覆盖并发修改），确保重试同一参数会真正重新下发 HID 写指令。
+  - 在 `au05.DeviceState` 新增 `StandbyRead`/`SleepRead` 标志，保留硬件上报的真实 `0`（禁用）待机/休眠时间。
+  - 在 `GestureRecognizer` 复用 `doubleTimer` 中新增 `pendingSingleDueAt` 守卫，避免旧定时器回调在双击窗口届满前提前触发短按。
+- **引擎、预设与目标适配器修复 (PR #10)**：
+  - `ResetLayer` 按当前预设（含编辑后按层 ID 序列匹配内置场景）恢复默认层，并拒绝越界层索引（不再向 2 层预设追加第 3 层）。
+  - 补全 v0.5.4 四个新图层（`deep-read`、`read-jump`、`term-debug`、`term-sessions`）的 `defaultDoublePress` 默认值，避免加载/导入时丢失旋钮双击动作。
+  - `append_send` 优先派生目标自身声明的 `send` 快捷键（修复 Zed `cmd+return` 双连发，并兼容自定义档案）。
+  - `mergeCursorHooks` 全量去重重复 Cursor 钩子条目，且 `entryContainsMarker` 校验尾部边界，杜绝 `/v1/hook/codex` 误匹配 `/v1/hook/codex-custom` 及端口 `1786` 误匹配 `17865`。
+  - 审批态（`waiting_approval`）下 `classic_three_layer` K2 动态预览保留「等待审批 · 双击追加」提示。
+  - 在 `classifyInputEvent` 持锁预登记 pending PTT token，消除并发 `GestureUp` 早于 `startPTT` 到达时被吞掉的窗口。
+- **前端 UI/UX 与交互修复 (PR #11)**：
+  - 实机按住说话测试记录精确 `heldPttControl`，避免切槽或卸载时卡住 `pttActive`。
+  - `SettingsView` 与 `DeviceStudioView` 改用字段级/值差量同步，阻止无关 SSE 推送覆盖未保存 `hwForm` 编辑或清空自定义语音热键输入。
+  - 配置导出仅在 `bridge.exportConfig()` 成功返回后显示绿色「已导出」提示。
+  - 删除当前浏览的自定义应用后自动重定向回应用列表，新建重名自定义应用准确定位到新创建的 ID。
+  - 新增 `useDialogFocus` 共享 composable，为弹窗统一补齐 `Tab` 焦点圈、焦点恢复与 `Escape` 层叠 `defaultPrevented` 守卫；阻止 `CustomProfileModal` 保存中点击遮罩关闭。
+  - `StatsView` 重置统计新增行内二次确认（`重置统计` → `确认重置？`，3.5 秒/失焦/Escape 自动取消）。
+  - `quickstartRows` 补充 K2 双击提示（`双击追加` / `双击取消`）；`SettingsView` 自定义语音热键输入框补全 `data-testid`/`placeholder`/`aria-label`。
+  - `MacSelect` 的 `Home`/`End` 快捷键跳过禁用项；`selectAU05AudioInput()` 归位至 `StudioBridge` 接口；麦克风劫持一键切换失败后允许再次重试提示。
+
 ## [0.5.4] - 2026-12-27
 
 ### Added & Changed
