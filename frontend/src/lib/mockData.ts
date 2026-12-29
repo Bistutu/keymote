@@ -862,6 +862,7 @@ export function createInitialMockState(): StudioState {
     ptt: {
       enabled: true,
       triggerKeys: ["right_opt"],
+      jumpToTargetApp: false,
       autoFocusInput: true,
       autoSendOnRelease: false,
       autoSendDelayMs: 260,

@@ -61,6 +61,11 @@ type TraySummary struct {
 	AutoJumpOnKey    bool
 	ActiveLayer      int
 	LayerNames       []string
+	DeviceConnected  bool
+	DeviceOnline     bool
+	DeviceTransport  string
+	BatteryLevel     int
+	PTTJumpToTarget  bool
 }
 
 // KeySlotView 描述单个 AU05 物理按键的层映射视图。

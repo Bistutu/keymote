@@ -177,11 +177,12 @@ func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
 
 	ptt := eng.PTTConfig()
 	ptt.ReleaseDelayMs = 0
+	ptt.JumpToTargetApp = true
 	if err := eng.UpdatePTTConfig(ptt); err != nil {
 		t.Fatalf("UpdatePTTConfig: %v", err)
 	}
 
-	// Opt into AutoJumpOnKey to verify legacy auto-activate -> FocusInputBox -> HoldKeyDown flow.
+	// Opt into JumpToTargetApp to verify activate -> FocusInputBox -> HoldKeyDown flow.
 	eng.SyncAutoJumpOnKey(true)
 	// Default Layer 0 Key 1 is push_to_talk with Right Option.
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
@@ -309,7 +310,12 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	ctx := context.Background()
 	eng, _, mock := setupTestEngine(t)
 
-	// Opt into AutoJumpOnKey to verify activation-before-AX-failure path.
+	// Opt into JumpToTargetApp and AutoJumpOnKey to verify activation-before-AX-failure path.
+	pttAX := eng.PTTConfig()
+	pttAX.JumpToTargetApp = true
+	if err := eng.UpdatePTTConfig(pttAX); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
 	eng.SyncAutoJumpOnKey(true)
 	// Revoke Accessibility permission while a non-AI app (Finder) is frontmost.
 	mock.Permissions.Accessibility = false
@@ -621,7 +627,10 @@ func TestRound2APTTLayerSwitchSuppressStaleAndCancelAutoSend(t *testing.T) {
 		}
 	}
 
-	// (d) Mid-flight release during startPTT activation (with AutoJumpOnKey=true) prevents HoldKeyDown from ever firing.
+	// (d) Mid-flight release during startPTT activation (with JumpToTargetApp=true) prevents HoldKeyDown from ever firing.
+	pttMid := eng.PTTConfig()
+	pttMid.JumpToTargetApp = true
+	_ = eng.UpdatePTTConfig(pttMid)
 	eng.SyncAutoJumpOnKey(true)
 	eng.pttActivateWait = 80 * time.Millisecond
 	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"})
@@ -939,9 +948,9 @@ func TestActionEngineBlocksDisabledTargets(t *testing.T) {
 		t.Fatalf("expected 0 macOS calls for disabled target action, got %+v", calls)
 	}
 
-	// 2. PTT targeting disabled codex returns friendly message with ZERO HoldKeyDown/ActivateApp calls.
+	// 2. UI-targeted PTT against disabled codex returns friendly message with ZERO HoldKeyDown/ActivateApp calls.
 	mock.ResetCalls()
-	pttEntry := eng.ExecuteAction(ctx, "hardware", "Key 1", "ptt_start", targets.ActionPushToTalk, "codex", nil)
+	pttEntry := eng.ExecuteAction(ctx, "ui", "Key 1", "ptt_start", targets.ActionPushToTalk, "codex", nil)
 	if pttEntry.OK || pttEntry.Message != "「Codex」未启用，请在应用设置中开启生效" {
 		t.Fatalf("expected disabled target PTT refusal, got %+v", pttEntry)
 	}
@@ -950,6 +959,22 @@ func TestActionEngineBlocksDisabledTargets(t *testing.T) {
 	}
 	if eng.PTTActive() {
 		t.Fatalf("PTTActive must remain false after disabled target refusal")
+	}
+
+	// 2b. Default no-jump hardware PTT with disabled codex frontmost also refuses with zero key/activate calls.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "Codex"}
+	mock.ResetCalls()
+	frontRefusal := eng.ExecuteAction(ctx, "hardware", "Key 1", "ptt_start", targets.ActionPushToTalk, "", nil)
+	if frontRefusal.OK || frontRefusal.Message != "「Codex」未启用，请在应用设置中开启生效" {
+		t.Fatalf("expected frontmost disabled target PTT refusal, got %+v", frontRefusal)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method != "FrontmostApp" {
+			t.Fatalf("expected only FrontmostApp call for disabled frontmost PTT, got %+v", mock.RecordedCalls())
+		}
+	}
+	if eng.PTTActive() {
+		t.Fatalf("PTTActive must remain false after frontmost disabled target refusal")
 	}
 
 	// 3. Re-enabling codex via SyncDisabledTargets + TargetManager immediately restores control.
@@ -1324,26 +1349,75 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 		}
 	}
 
-	// 5. Bug #2: Explicit Target Lock (RoutingLocked) is strictly respected in BOTH ExecuteAction and startPTT
-	//    even when AutoJumpOnKey=false!
+	// 5. Explicit Target Lock (RoutingLocked) routes K2 to locked Antigravity, while K1 PTT defaults to
+	//    no-jump (JumpToTargetApp=false) even with RoutingLocked, AutoJumpOnKey=true, or a stale target override.
 	if err := mgr.SetLockedTarget("antigravity"); err != nil {
 		t.Fatalf("SetLockedTarget: %v", err)
 	}
+	eng.SyncAutoJumpOnKey(true)
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
 	mock.ResetCalls()
 	lockedAct := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
 	if lockedAct == nil || !lockedAct.OK || lockedAct.TargetID != "antigravity" {
 		t.Fatalf("Bug #2: expected RoutingLocked action to route to locked Antigravity, got %+v", lockedAct)
 	}
+	// Inject a stale ShortTarget directly into memory to verify runtime ignores it when JumpToTargetApp=false.
+	eng.mu.Lock()
+	eng.cfg.Layers[0].Keys[0].ShortTarget = "antigravity"
+	eng.mu.Unlock()
+	mock.ResetCalls()
+	noJumpPTTStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	noJumpPTTStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if noJumpPTTStart == nil || !noJumpPTTStart.OK || noJumpPTTStart.TargetID != "foreground" || noJumpPTTStart.TargetName != "Google Chrome" {
+		t.Fatalf("expected default JumpToTargetApp=false PTT to stay in Chrome, got %+v", noJumpPTTStart)
+	}
+	if noJumpPTTStop == nil || !noJumpPTTStop.OK {
+		t.Fatalf("expected no-jump PTT stop to succeed, got %+v", noJumpPTTStop)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" || c.Method == "FocusInputBox" {
+			t.Fatalf("JumpToTargetApp=false PTT in Chrome must NOT call %s; calls=%+v", c.Method, mock.RecordedCalls())
+		}
+	}
+	// Direct legacy targetOverride on hardware event is also ignored when JumpToTargetApp=false.
+	mock.ResetCalls()
+	legacyHW := eng.startPTT(ctx, "hardware", au05.ControlKey1, "antigravity")
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if !legacyHW.OK || legacyHW.TargetID != "foreground" {
+		t.Fatalf("expected hardware targetOverride ignored when JumpToTargetApp=false, got %+v", legacyHW)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" || c.Method == "FocusInputBox" {
+			t.Fatalf("hardware targetOverride with JumpToTargetApp=false must NOT call %s; calls=%+v", c.Method, mock.RecordedCalls())
+		}
+	}
+	// Opting into JumpToTargetApp=true routes and activates locked Antigravity.
+	pttJump := eng.PTTConfig()
+	pttJump.JumpToTargetApp = true
+	if err := eng.UpdatePTTConfig(pttJump); err != nil {
+		t.Fatalf("UpdatePTTConfig(JumpToTargetApp=true): %v", err)
+	}
 	mock.ResetCalls()
 	lockedPTTStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
 	lockedPTTStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 	if lockedPTTStart == nil || !lockedPTTStart.OK || lockedPTTStart.TargetID != "antigravity" {
-		t.Fatalf("Bug #2: expected RoutingLocked PTT to route to locked Antigravity, got %+v", lockedPTTStart)
+		t.Fatalf("expected JumpToTargetApp=true PTT to route to locked Antigravity, got %+v", lockedPTTStart)
 	}
 	if lockedPTTStop == nil || !lockedPTTStop.OK {
 		t.Fatalf("expected locked PTT stop to succeed, got %+v", lockedPTTStop)
 	}
+	foundPTTActivate := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.google.antigravity" {
+			foundPTTActivate = true
+		}
+	}
+	if !foundPTTActivate {
+		t.Fatalf("expected JumpToTargetApp=true PTT to call ActivateApp(antigravity), calls=%+v", mock.RecordedCalls())
+	}
+	pttJump.JumpToTargetApp = false
+	_ = eng.UpdatePTTConfig(pttJump)
+	eng.SyncAutoJumpOnKey(false)
 
 	// 6. Knob Short Press (ActionFocus) explicitly jumps to locked Antigravity!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}

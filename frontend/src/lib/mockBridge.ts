@@ -522,7 +522,10 @@ export class MockBridge implements StudioBridge {
           routingMode: this.state.routingMode,
           autoJumpOnKey: this.state.autoJumpOnKey,
           activeLayer: this.state.activeLayer,
-          ptt: this.state.ptt,
+          ptt: {
+            ...this.state.ptt,
+            jumpToTargetApp: Boolean(this.state.ptt.jumpToTargetApp),
+          },
           layers: this.state.layers,
         },
         profiles: customProfiles,
@@ -561,7 +564,13 @@ export class MockBridge implements StudioBridge {
     if (cfg.routingMode) this.state.routingMode = cfg.routingMode;
     if (typeof cfg.autoJumpOnKey === "boolean") this.state.autoJumpOnKey = cfg.autoJumpOnKey;
     if (typeof cfg.activeLayer === "number") this.state.activeLayer = cfg.activeLayer;
-    if (cfg.ptt) this.state.ptt = cfg.ptt;
+    if (cfg.ptt) {
+      this.state.ptt = {
+        ...this.state.ptt,
+        ...cfg.ptt,
+        jumpToTargetApp: cfg.ptt.jumpToTargetApp ?? false,
+      };
+    }
     if (Array.isArray(cfg.layers) && cfg.layers.length > 0) this.state.layers = cfg.layers;
 
     // Step 2: 重建导入包内的自定义应用配置
@@ -865,6 +874,7 @@ export class MockBridge implements StudioBridge {
     const next = JSON.parse(JSON.stringify(ptt)) as PTTConfig;
     this.state.ptt = {
       ...next,
+      jumpToTargetApp: ptt.jumpToTargetApp ?? this.state.ptt.jumpToTargetApp ?? false,
       releaseDelayMs: ptt.releaseDelayMs ?? this.state.ptt.releaseDelayMs ?? 320,
       inputSourceSettleMs: ptt.inputSourceSettleMs ?? this.state.ptt.inputSourceSettleMs ?? 35,
       micWarmupEnabled: ptt.micWarmupEnabled ?? this.state.ptt.micWarmupEnabled ?? true,

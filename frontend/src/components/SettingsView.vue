@@ -644,7 +644,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">按键时自动跳转到目标 AI 应用</div>
-                <div class="meso-row-sub">关闭时在当前前台生效</div>
+                <div class="meso-row-sub">关闭时在当前前台生效（语音键默认不跳窗）</div>
               </div>
               <MacSwitch
                 test-id="settings-auto-jump-switch"
@@ -794,6 +794,19 @@ onUnmounted(() => {
                 />
                 <button type="button" class="ui-btn-secondary" @click="saveCustomPttKey">保存</button>
               </div>
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">说话前跳转到目标 AI 应用</div>
+                <div class="meso-row-sub">默认关闭：按住语音键仅在当前输入框触发语音，不切走当前窗口</div>
+              </div>
+              <MacSwitch
+                test-id="settings-ptt-jump-target"
+                aria-label="说话前跳转到目标 AI 应用"
+                :model-value="Boolean(state.ptt.jumpToTargetApp)"
+                @update:model-value="patchPtt({ jumpToTargetApp: $event })"
+              />
             </div>
 
             <div class="meso-row">

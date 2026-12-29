@@ -534,11 +534,14 @@ function deriveKeySlotLabel(slot: {
 
 // 切换当前选中物理按键的“按键动作”或“按住说话”模式
 function setKeyMode(mode: KeyMode) {
-  // Step 1: 拷贝当前层并更新指定键位模式、同步标签并清理遗留双击目标覆盖
+  // Step 1: 拷贝当前层并更新指定键位模式，切为按住说话时清理目标覆盖避免跳窗
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
   next.keys[idx].mode = mode;
+  if (mode === "push_to_talk") {
+    next.keys[idx].targetOverride = undefined;
+  }
   next.keys[idx].label = deriveKeySlotLabel(next.keys[idx]);
   next.keys[idx].doubleTarget = undefined;
 
@@ -636,6 +639,7 @@ function onPreviewKeyDown(idx: 0 | 1 | 2) {
         label: previews.value[idx]?.label || "按住说话",
         targetName: props.activeTarget?.name,
         triggerKeys: props.state.ptt.triggerKeys,
+        jumpToTargetApp: Boolean(props.state.ptt.jumpToTargetApp),
       })
     );
   }
@@ -1226,6 +1230,16 @@ function onRealTestPTTUp() {
                         保存
                       </button>
                     </div>
+                  </div>
+
+                  <div class="meso-row-compact">
+                    <div class="meso-row-title">说话前跳转目标应用</div>
+                    <MacSwitch
+                      test-id="ptt-jump-target-toggle"
+                      aria-label="说话前跳转目标应用"
+                      :model-value="Boolean(state.ptt.jumpToTargetApp)"
+                      @update:model-value="emitPTTPatch({ jumpToTargetApp: $event })"
+                    />
                   </div>
 
                   <div class="meso-row-compact">

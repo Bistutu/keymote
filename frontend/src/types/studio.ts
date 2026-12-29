@@ -138,6 +138,7 @@ export interface KeySlotConfig {
 export interface PTTConfig {
   enabled: boolean;
   triggerKeys: string[];
+  jumpToTargetApp: boolean;
   autoFocusInput: boolean;
   autoSendOnRelease: boolean;
   autoSendDelayMs: number;

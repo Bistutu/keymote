@@ -34,6 +34,7 @@ import { getStatusMeta, type ActivityEntry, type DeviceInfo, type LayerConfig, t
 const defaultPTT: PTTConfig = {
   enabled: true,
   triggerKeys: ["right_opt"],
+  jumpToTargetApp: false,
   autoFocusInput: true,
   autoSendOnRelease: false,
   autoSendDelayMs: 260,
@@ -102,6 +103,10 @@ describe("studioHelpers", () => {
     assert.equal(idlePtt.label, "按住说话");
     assert.equal(idlePtt.tone, "accent");
     assert.match(idlePtt.sublabel ?? "", /右 Option/);
+    assert.match(idlePtt.sublabel ?? "", /当前输入框/);
+
+    const jumpPtt = resolveKeyPreviewClient(pttSlot, "idle", { ...defaultPTT, jumpToTargetApp: true }, false);
+    assert.match(jumpPtt.sublabel ?? "", /跳转目标/);
 
     const activePtt = resolveKeyPreviewClient(pttSlot, "idle", defaultPTT, true);
     assert.equal(activePtt.label, "正在录音...");
@@ -281,9 +286,27 @@ describe("studioHelpers", () => {
       label: "按住说话",
       targetName: "Antigravity",
       triggerKeys: ["right_opt"],
+      jumpToTargetApp: false,
     });
-    assert.equal(ptt, "预览 · 按住豆包语音（右 Option）");
+    assert.equal(ptt, "预览 · 当前输入框（右 Option）");
     assert.ok(ptt.length <= 24, `expected concise ptt preview, got (${ptt.length}): ${ptt}`);
+
+    const pttJump = formatVirtualPreview({
+      kind: "ptt_hold",
+      label: "按住说话",
+      targetName: "Antigravity",
+      triggerKeys: ["right_opt"],
+      jumpToTargetApp: true,
+    });
+    assert.equal(pttJump, "预览 · 跳至Antigravity（右 Option）");
+
+    const pttJumpNoTarget = formatVirtualPreview({
+      kind: "ptt_hold",
+      label: "按住说话",
+      triggerKeys: ["right_opt"],
+      jumpToTargetApp: true,
+    });
+    assert.equal(pttJumpNoTarget, "预览 · 按住豆包语音（右 Option）");
 
     const keyShort = formatVirtualPreview({
       kind: "key_short",
@@ -574,6 +597,42 @@ describe("studioHelpers", () => {
       assert.ok(getPresetShortName(preset).length > 0 && getPresetShortName(preset).length <= 8);
       assert.ok(getPresetTagline(preset).length > 0);
     }
+  });
+
+  it("defaults PTT jumpToTargetApp to false and preserves toggle & export/import via MockBridge", async () => {
+    const initial = createInitialMockState();
+    assert.equal(initial.ptt.jumpToTargetApp, false);
+
+    const bridge = new MockBridge();
+    const first = await bridge.getState();
+    assert.equal(first.ptt.jumpToTargetApp, false);
+
+    const enabled = await bridge.updatePTTConfig({ ...first.ptt, jumpToTargetApp: true });
+    assert.equal(enabled.ptt.jumpToTargetApp, true);
+    assert.equal((await bridge.getState()).ptt.jumpToTargetApp, true);
+
+    const { jumpToTargetApp: _j, ...omittedJump } = enabled.ptt;
+    const preserved = await bridge.updatePTTConfig(omittedJump as PTTConfig);
+    assert.equal(preserved.ptt.jumpToTargetApp, true);
+
+    const exported = await bridge.exportConfig();
+    const parsed = JSON.parse(exported) as { config: { ptt: { jumpToTargetApp?: boolean } } };
+    assert.equal(parsed.config.ptt.jumpToTargetApp, true);
+
+    const importedBridge = new MockBridge();
+    assert.equal((await importedBridge.getState()).ptt.jumpToTargetApp, false);
+    const imported = await importedBridge.importConfig(exported);
+    assert.equal(imported.ptt.jumpToTargetApp, true);
+
+    const disabled = await bridge.updatePTTConfig({ ...preserved.ptt, jumpToTargetApp: false });
+    assert.equal(disabled.ptt.jumpToTargetApp, false);
+    assert.equal((await bridge.getState()).ptt.jumpToTargetApp, false);
+
+    const legacyJson = JSON.stringify({
+      config: { ptt: { ...omittedJump } },
+    });
+    const legacyImported = await importedBridge.importConfig(legacyJson);
+    assert.equal(legacyImported.ptt.jumpToTargetApp, false);
   });
 
   it("exposes PTT timing defaults and preserves explicit zero via MockBridge.updatePTTConfig", async () => {

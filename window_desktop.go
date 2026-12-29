@@ -28,6 +28,8 @@ type desktopRuntime struct {
 	trayStopOnce       sync.Once
 	trayStopCh         chan struct{}
 	trayCh             chan app.TraySummary
+	trayMenuMu         sync.Mutex
+	activeTrayMenu     *mygo.Menu
 }
 
 // runDesktopApp 组装嵌入前端、窗口回调、系统电源与托盘，并启动 MyGo 主事件循环。
@@ -192,23 +194,27 @@ func (rt *desktopRuntime) bindWindowVisibilityCallbacks() {
 	})
 }
 
-// showMainWindow 恢复 Dock 图标（如需要）、取消最小化并将主窗口置前聚焦。
+// showMainWindow 恢复 Dock 图标（如需要）、取消隐藏/最小化并将主窗口置前聚焦。
 func (rt *desktopRuntime) showMainWindow() {
-	// Step 1: 窗口未就绪时直接返回，否则先恢复常规 Dock 激活策略。
+	// Step 1: 窗口未就绪时直接返回，否则按需恢复常规 Dock 激活策略并取消应用级隐藏（Cmd+H）。
 	if rt.mainWin == nil {
 		return
 	}
 	if rt.hideDockOnClose.Load() {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
 	}
+	if mygo.App.IsHidden() {
+		mygo.App.Show()
+	}
 
-	// Step 2: 取消最小化、标记可见、置前聚焦并异步检查权限状态。
+	// Step 2: 取消最小化、标记可见、置前聚焦应用与主窗口，并异步检查权限状态。
 	if rt.mainWin.IsMinimized() {
 		rt.mainWin.Restore()
 	}
 	app.SetWindowVisible(rt.svc, true)
 	rt.mainWin.Show()
 	rt.mainWin.Focus()
+	mygo.App.Focus()
 	go app.RefreshPermissions(rt.svc)
 }
 

@@ -171,6 +171,12 @@ func normalizeSingleLayer(layer *LayerConfig, defaultDoublePress map[string]stri
 		} else {
 			layer.Keys[k].Double = kd
 		}
+		if strings.EqualFold(strings.TrimSpace(layer.Keys[k].Mode), KeyModePushToTalk) {
+			layer.Keys[k].ShortTarget = ""
+			layer.Keys[k].DoubleTarget = ""
+			layer.Keys[k].LongTarget = ""
+			continue
+		}
 		st := strings.TrimSpace(layer.Keys[k].ShortTarget)
 		lt := strings.TrimSpace(layer.Keys[k].LongTarget)
 		dt := strings.TrimSpace(layer.Keys[k].DoubleTarget)

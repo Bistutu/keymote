@@ -847,6 +847,7 @@ async function main() {
     // Global Foreground Mode (`settings-auto-jump-switch`): default false -> toggle true -> persist -> restore false.
     await driver.waitVisible("settings-auto-jump-switch");
     assert.equal((await getBackendState()).autoJumpOnKey, false, "autoJumpOnKey must default to false");
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, false, "ptt.jumpToTargetApp must default to false");
     await driver.setChecked("settings-auto-jump-switch", true);
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="settings-auto-jump-switch"]\')?.checked === true'
@@ -857,6 +858,23 @@ async function main() {
       'document.querySelector(\'[data-testid="settings-auto-jump-switch"]\')?.checked === false'
     );
     assert.equal((await getBackendState()).autoJumpOnKey, false, "backend autoJumpOnKey must restore false");
+
+    // Voice PTT jump-to-target switch (`settings-ptt-jump-target`) in Settings > Voice.
+    await driver.click("settings-tab-voice");
+    await driver.waitVisible("settings-ptt-jump-target");
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, false, "ptt.jumpToTargetApp must start false in Settings > Voice");
+    await driver.setChecked("settings-ptt-jump-target", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-ptt-jump-target"]\')?.checked === true'
+    );
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, true, "backend ptt.jumpToTargetApp must persist true");
+    await driver.setChecked("settings-ptt-jump-target", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-ptt-jump-target"]\')?.checked === false'
+    );
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, false, "backend ptt.jumpToTargetApp must restore false");
+    await driver.click("settings-tab-general");
+    await driver.waitVisible("settings-auto-jump-switch");
 
     await driver.click("window-style-glass");
     await driver.waitExpr('document.documentElement.dataset.windowStyle === "glass"');
@@ -1094,6 +1112,7 @@ async function main() {
 
     // 5. Push-to-Talk: holding deck-key-1 on stage is safe virtual preview (no topbar-ptt-badge);
     //    holding explicit inspector-test-ptt-hold fires real backend PTT!
+    //    Also verify `ptt-jump-target-toggle` in Device Studio K1 PTT and clean fit at 880x620.
     await driver.pointerDown("deck-key-1");
     await driver.waitVisible("deck-virtual-preview");
     await assertPreviewPillNotTruncated("ptt-hold");
@@ -1101,11 +1120,53 @@ async function main() {
     assert.equal(await driver.count("topbar-ptt-badge"), 0, "holding deck-key-1 on stage must NOT fire real PTT");
     await driver.pointerUp("deck-key-1");
 
+    await driver.waitVisible("ptt-jump-target-toggle");
+    await assertStudioFitsCleanly("880x620-dark-k1-ptt");
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, false, "K1 PTT jumpToTargetApp must default false");
+    await driver.setChecked("ptt-jump-target-toggle", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="ptt-jump-target-toggle"]\')?.checked === true'
+    );
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, true, "K1 PTT jumpToTargetApp must persist true");
+    await driver.setChecked("ptt-jump-target-toggle", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="ptt-jump-target-toggle"]\')?.checked === false'
+    );
+    assert.equal((await getBackendState()).ptt?.jumpToTargetApp, false, "K1 PTT jumpToTargetApp must restore false");
+
     await driver.waitVisible("inspector-test-ptt-hold");
     await driver.pointerDown("inspector-test-ptt-hold");
     await driver.waitVisible("topbar-ptt-badge");
     await driver.pointerUp("inspector-test-ptt-hold");
     await driver.waitHiddenOrDetached("topbar-ptt-badge");
+
+    // Switching a tap-hold key with a targetOverride to push_to_talk must clear targetOverride.
+    await driver.click("deck-key-2");
+    await driver.waitVisible("keymap-target-override-select");
+    await driver.selectMacOption("keymap-target-override-select", "codex");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="keymap-target-override-select"]\')?.getAttribute("data-value") === "codex"'
+    );
+    assert.equal((await getBackendState()).layers?.[0]?.keys?.[1]?.targetOverride, "codex");
+    await driver.click("keymap-mode-ptt");
+    await driver.waitVisible("ptt-jump-target-toggle");
+    {
+      const deadline = Date.now() + 8000;
+      let cleared = false;
+      while (Date.now() < deadline) {
+        const slot = (await getBackendState()).layers?.[0]?.keys?.[1];
+        if (slot?.mode === "push_to_talk" && !slot?.targetOverride) {
+          cleared = true;
+          break;
+        }
+        await driver.sleep(60);
+      }
+      assert.equal(cleared, true, "switching a tap-hold key with targetOverride to push_to_talk must clear targetOverride");
+    }
+    await resetCurrentLayerViaMenu();
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent?.includes("批准操作") || document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent?.includes("发送消息")'
+    );
 
     // 6. Layer switching (`layer-tab-0..2`) on classic default & real Key 2 mutation + Reset Default Layer assertion.
     await driver.click("layer-tab-1");
