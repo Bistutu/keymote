@@ -4,6 +4,32 @@ All notable changes to **Keymote** (formerly Vibe Key Studio) will be documented
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-12-29
+
+### Added
+
+- **1–8 个自定义模式与统一模式切换方式 (PR #13)**：
+  - 放开灵活模式数量至 1–8 个，支持统一的模式切换方式配置与前端/后端同步管理。
+- **会话切换旋钮灵敏度配置 (PR #14)**：
+  - 新增 `DevicePrefs.SessionSwitchDetents`（默认 `3`，范围 `1..8`），仅对旋钮 `prev_session`/`next_session` 做格数分频，在转向、空闲 >1200ms、切层/改配置或按键时重置；滚屏与非旋钮绑定保持 1:1，UI `SimulateInput` 跳过分频。
+  - 在「设置」与「按键与旋钮 › 旋钮检查器」新增旋钮灵敏度调节控件。
+- **原生 macOS 屏幕与灵动岛 HUD 浮层 (PR #15)**：
+  - 基于 purego AppKit 新增零抢焦点 `NSPanel` HUD（`internal/macos/hud.go`、`darwin_hud.go`），支持灵动岛贴合刘海（`notch`，默认）、顶部（`top`）与底部（`bottom`）三种位置，适配竖屏、副屏与全屏空间且兼容 `arm64`/`amd64` ABI。
+  - 新增 `HUDPosition` 配置、`SetHUDPosition`/`PreviewHUD` RPC 及 `/api/hud-position`、`/api/hud/preview` 路由，提供切层与目标锁定的富内容 HUD 提示，主窗口在后台时依然显示原生 HUD，并在「设置 › 通用」新增位置选择器与预览按钮。
+
+### Changed & Fixed
+
+- **语音键（PTT）默认不跳转窗口 (PR #16)**：
+  - 新增 `PTTConfig.JumpToTargetApp`（JSON `jumpToTargetApp`，默认 `false`），按住语音键默认仅在当前前台输入框触发语音，不切走当前窗口；仅在显式开启或 UI 定向快捷测试时路由/激活目标。
+  - 按键模式设为 `push_to_talk` 时自动清理遗留的 `ShortTarget`/`DoubleTarget`/`LongTarget` 覆盖（`config.Normalize`、`buildKeySlotsFromView`、`DeviceStudioView`）。
+  - 在「设置 › 语音输入」与「按键与旋钮 › K1 语音键」新增开关并更新硬件预览提示为「预览 · 当前输入框（右 Option）」。
+- **macOS 26.2 顶部菜单栏托盘点击与窗口唤醒修复 (PR #16)**：
+  - 移除静态 `TrayOptions.Menu` 并改为左右键动态 `SetMenu(m) -> PopUpMenu() -> SetMenu(nil)`，解决 AppKit 吞掉 `mygoTrayClicked:` 导致点击无响应的问题。
+  - 在 `desktopRuntime` 中对活动菜单加锁强引用并配合 `runtime.KeepAlive`，消除 `mygo` 弱引用表提前回收与后台 `SetMenu` 竞态导致菜单项点击失效的问题（后台协程仅更新 `ToolTip`）。
+  - 托盘菜单升级为中文实时状态头（AU05 连接/休眠/电量、目标应用与中文运行态）、简洁 `1 · <名称>` 层单选项与「语音键按下跳转到目标应用」快捷开关；修复 `showMainWindow()` 缺失 `App.Show()`（Cmd+H 取消隐藏）与 `App.Focus()` 的问题。
+- **陈旧按键目标覆盖与预览标签修复 (PR #14)**：
+  - 双击继承 `ShortTarget` 并在保存时清理陈旧 `DoubleTarget`，配置规范化自动修复孤立 `DoubleTarget`，前后端统一修复过期的目标名称与按住说话键位预览标签。
+
 ## [0.5.5] - 2026-12-27
 
 ### Fixed
