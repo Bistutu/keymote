@@ -2237,7 +2237,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Keymote Meso v0.5.5 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Keymote Meso v0.5.6 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {
