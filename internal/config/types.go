@@ -204,6 +204,7 @@ type DevicePrefs struct {
 type PTTConfig struct {
 	Enabled             bool     `json:"enabled"`
 	TriggerKeys         []string `json:"triggerKeys"`         // default: ["right_opt"]
+	JumpToTargetApp     bool     `json:"jumpToTargetApp"`     // default: false（按住语音键仅在当前焦点/输入框触发语音，不切走窗口）
 	AutoFocusInput      bool     `json:"autoFocusInput"`      // default: true
 	AutoSendOnRelease   bool     `json:"autoSendOnRelease"`   // default: false
 	AutoSendDelayMs     int      `json:"autoSendDelayMs"`     // default: 260

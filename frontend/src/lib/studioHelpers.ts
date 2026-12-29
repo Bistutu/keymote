@@ -131,9 +131,11 @@ export function resolveKeyPreviewClient(
         tone: "success",
       };
     }
+    const targetHint = ptt.jumpToTargetApp ? " · 跳转目标" : " · 当前输入框";
+    const focusHint = ptt.autoFocusInput ? " · 自动聚焦" : "";
     return {
       label: slot.label || "按住说话",
-      sublabel: `${formatTriggerKeys(ptt.triggerKeys)}${ptt.autoFocusInput ? " · 自动聚焦" : ""}`,
+      sublabel: `${formatTriggerKeys(ptt.triggerKeys)}${targetHint}${focusHint}`,
       actionId: "push_to_talk",
       tone: "accent",
     };
@@ -328,11 +330,19 @@ export function formatVirtualPreview(opts: {
   label: string;
   targetName?: string;
   triggerKeys?: string[];
+  jumpToTargetApp?: boolean;
 }): string {
   // Step 1: 按手势类型生成精简预览文案，确保左 plinth 底部不截断
   switch (opts.kind) {
-    case "ptt_hold":
-      return `预览 · 按住豆包语音（${formatTriggerKeys(opts.triggerKeys)}）`;
+    case "ptt_hold": {
+      const keys = formatTriggerKeys(opts.triggerKeys);
+      if (opts.jumpToTargetApp) {
+        return opts.targetName
+          ? `预览 · 跳至${opts.targetName}（${keys}）`
+          : `预览 · 按住豆包语音（${keys}）`;
+      }
+      return `预览 · 当前输入框（${keys}）`;
+    }
     case "ptt_release":
       return "预览 · 松开结束语音";
     case "key_short":

@@ -8,6 +8,7 @@ func DefaultPTTConfig() PTTConfig {
 	return PTTConfig{
 		Enabled:             true,
 		TriggerKeys:         []string{"right_opt"},
+		JumpToTargetApp:     false,
 		AutoFocusInput:      true,
 		AutoSendOnRelease:   false,
 		AutoSendDelayMs:     DefaultPTTDelayMs,

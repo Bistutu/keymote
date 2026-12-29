@@ -30,7 +30,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		pendingToken = pendingTokens[0]
 	}
 	e.releaseActivePTTPreserveHeld(ctx)
-	pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait, preCanceled := e.beginPendingPTTSession(ctx, source, control, pendingToken)
+	pttCtx, sess, pttCfg, layerIdx, activateWait, preCanceled := e.beginPendingPTTSession(ctx, source, control, pendingToken)
 
 	entry := ActivityEntry{
 		ID:          e.nextID(),
@@ -56,8 +56,8 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		return entry
 	}
 
-	// Step 2: 解析目标上下文（全局前景模式或显式路由/锁定目标）并在必要时激活窗口。
-	plan, early, aborted := e.resolvePTTTarget(pttCtx, sess, entry, pttCfg, autoJump, targetOverride, activateWait)
+	// Step 2: 解析目标上下文（默认全局前景不跳窗，或显式开启跳窗/UI 定向快捷测试时路由激活目标）。
+	plan, early, aborted := e.resolvePTTTarget(pttCtx, sess, entry, pttCfg, source, targetOverride, activateWait)
 	if aborted {
 		return early
 	}
@@ -101,7 +101,7 @@ func (e *ActionEngine) beginPendingPTTSession(
 	source string,
 	control au05.ControlID,
 	pendingToken uint64,
-) (context.Context, *activePTTSession, config.PTTConfig, bool, int, time.Duration, bool) {
+) (context.Context, *activePTTSession, config.PTTConfig, int, time.Duration, bool) {
 	// Step 1: 检查并发松键/安全释放是否已提前取消本次预占位令牌。
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -116,15 +116,14 @@ func (e *ActionEngine) beginPendingPTTSession(
 			delete(e.heldPTTControls, control)
 			delete(e.suppressGesture, control)
 			delete(e.longSuppressed, control)
-			return nil, nil, config.PTTConfig{}, false, layerIdx, 0, true
+			return nil, nil, config.PTTConfig{}, layerIdx, 0, true
 		}
 	}
 
-	// Step 2: 取消待执行的自动发送定时器并快照当前 PTT/路由配置。
+	// Step 2: 取消待执行的自动发送定时器并快照当前 PTT 配置与激活等待时长。
 	e.cancelAutoSendLocked()
 	pttCfg := e.cfg.PTT
 	pttCfg.TriggerKeys = append([]string(nil), e.cfg.PTT.TriggerKeys...)
-	autoJump := e.cfg.AutoJumpOnKey
 	activateWait := e.pttActivateWait
 
 	// Step 3: 登记 pending 会话，使并发松键可立即感知并取消。
@@ -151,7 +150,7 @@ func (e *ActionEngine) beginPendingPTTSession(
 		held:          false,
 	}
 	e.activePTT = sess
-	return pttCtx, sess, pttCfg, autoJump, layerIdx, activateWait, false
+	return pttCtx, sess, pttCfg, layerIdx, activateWait, false
 }
 
 // clearPendingPTTSession 清理尚未进入按住状态的 pending 会话，并在失败时按需重置抑制表。
@@ -172,21 +171,18 @@ func (e *ActionEngine) clearPendingPTTSession(sess *activePTTSession, clearSuppr
 	e.mu.Unlock()
 }
 
-// resolvePTTTarget 根据自动跳转开关与锁定模式选择全局前景 PTT 或定向路由 PTT 方案。
+// resolvePTTTarget 默认在当前前景触发语音且不跳窗；仅在开启 JumpToTargetApp 或 UI 显式指定目标时定向路由。
 func (e *ActionEngine) resolvePTTTarget(
 	pttCtx context.Context,
 	sess *activePTTSession,
 	entry ActivityEntry,
 	pttCfg config.PTTConfig,
-	autoJump bool,
+	source string,
 	targetOverride string,
 	activateWait time.Duration,
 ) (pttTargetPlan, ActivityEntry, bool) {
-	// Step 1: Bug #2 — 仅在未开启自动跳转、未显式锁定目标且无目标覆写时进入全局前景模式。
-	globalForeground := !autoJump &&
-		(e.targetMgr == nil || e.targetMgr.RoutingMode() != config.RoutingLocked) &&
-		targetOverride == ""
-	if globalForeground {
+	// Step 1: 默认不切走当前窗口，忽略硬件/模拟事件残留的 targetOverride、RoutingLocked 与 AutoJumpOnKey。
+	if !pttCfg.JumpToTargetApp && !(source == "ui" && strings.TrimSpace(targetOverride) != "") {
 		return e.resolveGlobalForegroundPTTTarget(pttCtx, sess, entry, pttCfg)
 	}
 	return e.resolveRoutedPTTTarget(pttCtx, sess, entry, pttCfg, targetOverride, activateWait)

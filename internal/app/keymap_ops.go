@@ -302,6 +302,9 @@ func buildKeySlotsFromView(views []KeySlotView) []config.KeySlotConfig {
 			kd = "none"
 		}
 		targetOverride := strings.TrimSpace(k.TargetOverride)
+		if mode == config.KeyModePushToTalk {
+			targetOverride = ""
+		}
 		out = append(out, config.KeySlotConfig{
 			Label:        k.Label,
 			Mode:         mode,

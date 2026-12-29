@@ -1211,3 +1211,59 @@ func TestHUDPositionDefaultsNormalizationAndPersistence(t *testing.T) {
 		t.Fatalf("expected imported HUDPosition=%q, got %q", HUDPositionBottom, imported.HUDPosition)
 	}
 }
+
+func TestPTTJumpToTargetAppAndClearPTTSlotTargets(t *testing.T) {
+	// 1. DefaultPTTConfig().JumpToTargetApp defaults to false.
+	if DefaultPTTConfig().JumpToTargetApp {
+		t.Fatal("expected default PTT.JumpToTargetApp == false")
+	}
+
+	// 2. Legacy config missing jumpToTargetApp inherits false on Load(), and true/false round-trip cleanly.
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	legacy := `{"version":1,"ptt":{"enabled":true,"triggerKeys":["right_opt"]}}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if loaded.PTT.JumpToTargetApp {
+		t.Fatal("expected legacy config to inherit JumpToTargetApp=false")
+	}
+
+	for _, want := range []bool{true, false} {
+		loaded.PTT.JumpToTargetApp = want
+		if err := store.Save(loaded); err != nil {
+			t.Fatalf("Save JumpToTargetApp=%v: %v", want, err)
+		}
+		reloaded, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load JumpToTargetApp=%v: %v", want, err)
+		}
+		if reloaded.PTT.JumpToTargetApp != want {
+			t.Fatalf("JumpToTargetApp round-trip mismatch: got %v want %v", reloaded.PTT.JumpToTargetApp, want)
+		}
+	}
+
+	// 3. Normalize() clears stale ShortTarget/DoubleTarget/LongTarget on push_to_talk slots while keeping tap_hold slots.
+	cfg := DefaultConfig()
+	cfg.Layers[0].Keys[0].Mode = KeyModePushToTalk
+	cfg.Layers[0].Keys[0].ShortTarget = "antigravity"
+	cfg.Layers[0].Keys[0].DoubleTarget = "codex"
+	cfg.Layers[0].Keys[0].LongTarget = "cursor"
+	cfg.Layers[0].Keys[1].Mode = KeyModeTapHold
+	cfg.Layers[0].Keys[1].ShortTarget = "codex"
+	cfg.Layers[0].Keys[1].DoubleTarget = "codex"
+	cfg.Layers[0].Keys[1].LongTarget = "codex"
+	cfg.Normalize()
+	if k0 := cfg.Layers[0].Keys[0]; k0.ShortTarget != "" || k0.DoubleTarget != "" || k0.LongTarget != "" {
+		t.Fatalf("expected stale targets cleared on push_to_talk slot, got %+v", k0)
+	}
+	if k1 := cfg.Layers[0].Keys[1]; k1.ShortTarget != "codex" || k1.DoubleTarget != "codex" || k1.LongTarget != "codex" {
+		t.Fatalf("expected tap_hold targets preserved, got %+v", k1)
+	}
+}

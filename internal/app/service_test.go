@@ -2455,3 +2455,83 @@ func TestStudioService_HUDPositionPreviewAndRichPayloads(t *testing.T) {
 		t.Fatalf("unexpected HTTP /api/hud/preview payload: %+v", rich)
 	}
 }
+
+func TestStudioService_PTTJumpToTargetAppPersistenceAndNoJump(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. Default JumpToTargetApp is false.
+	snap := svc.GetSnapshot()
+	if snap.PTT.JumpToTargetApp {
+		t.Fatal("expected default PTT.JumpToTargetApp == false")
+	}
+
+	// 2. UpdatePTTConfig persists true -> false.
+	ptt := snap.PTT
+	ptt.ReleaseDelayMs = 0
+	ptt.JumpToTargetApp = true
+	st, err := svc.UpdatePTTConfig(ptt)
+	if err != nil || !st.PTT.JumpToTargetApp {
+		t.Fatalf("UpdatePTTConfig(true): err=%v got=%v", err, st.PTT.JumpToTargetApp)
+	}
+	ptt.JumpToTargetApp = false
+	st, err = svc.UpdatePTTConfig(ptt)
+	if err != nil || st.PTT.JumpToTargetApp {
+		t.Fatalf("UpdatePTTConfig(false): err=%v got=%v", err, st.PTT.JumpToTargetApp)
+	}
+
+	// 3. HTTP POST /api/ptt persists jumpToTargetApp: false -> true -> false.
+	for _, want := range []bool{true, false} {
+		payload := `{"enabled":true,"triggerKeys":["right_opt"],"jumpToTargetApp":false,"autoFocusInput":true,"releaseDelayMs":0,"maxHoldSec":60}`
+		if want {
+			payload = `{"enabled":true,"triggerKeys":["right_opt"],"jumpToTargetApp":true,"autoFocusInput":true,"releaseDelayMs":0,"maxHoldSec":60}`
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/ptt", bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/ptt (jumpToTargetApp=%v) status=%d body=%s", want, rec.Code, rec.Body.String())
+		}
+		var updated StudioState
+		if err := json.NewDecoder(rec.Body).Decode(&updated); err != nil {
+			t.Fatalf("decode /api/ptt: %v", err)
+		}
+		if updated.PTT.JumpToTargetApp != want {
+			t.Fatalf("expected jumpToTargetApp=%v after POST /api/ptt, got %v", want, updated.PTT.JumpToTargetApp)
+		}
+	}
+
+	// 4. UpdateLayerKeymap clears stale target overrides on push_to_talk slots.
+	l0 := svc.GetSnapshot().Layers[0]
+	l0.Keys[0].Mode = config.KeyModePushToTalk
+	l0.Keys[0].TargetOverride = "antigravity"
+	l0.Keys[0].DoubleTarget = "codex"
+	st, err = svc.UpdateLayerKeymap(l0)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap(PTT slot): %v", err)
+	}
+	if k0 := st.Layers[0].Keys[0]; k0.TargetOverride != "" || k0.DoubleTarget != "" {
+		t.Fatalf("expected stale targets cleared on push_to_talk key slot, got %+v", k0)
+	}
+
+	// 5. SimulateKeyHold on K1 under RoutingLocked with Chrome frontmost does NOT call ActivateApp when jumpToTargetApp=false.
+	if _, err := svc.SetLockedTarget("antigravity"); err != nil {
+		t.Fatalf("SetLockedTarget(antigravity): %v", err)
+	}
+	mockExec.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
+	mockExec.ResetCalls()
+	downSt, err := svc.SimulateKeyHold(int(au05.ControlKey1), true)
+	if err != nil || !downSt.PTTActive {
+		t.Fatalf("SimulateKeyHold down failed: err=%v active=%v", err, downSt.PTTActive)
+	}
+	upSt, err := svc.SimulateKeyHold(int(au05.ControlKey1), false)
+	if err != nil || upSt.PTTActive {
+		t.Fatalf("SimulateKeyHold up failed: err=%v active=%v", err, upSt.PTTActive)
+	}
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "ActivateApp" || c.Method == "FocusInputBox" {
+			t.Fatalf("SimulateKeyHold with jumpToTargetApp=false must NOT call %s; calls=%+v", c.Method, mockExec.RecordedCalls())
+		}
+	}
+}

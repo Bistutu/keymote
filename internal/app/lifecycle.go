@@ -441,9 +441,9 @@ func BuildTraySummary(s *StudioService) TraySummary {
 	return s.buildTraySummary()
 }
 
-// buildTraySummary 收集活动目标、路由模式与各层名称用于增量更新顶部菜单栏。
+// buildTraySummary 收集活动目标、设备在线/电量状态、语音跳窗偏好与各层简短名称用于构建顶部菜单栏。
 func (s *StudioService) buildTraySummary() TraySummary {
-	// Step 1: 查询当前活动目标名称、状态、路由模式与活动层索引。
+	// Step 1: 查询当前活动目标名称、状态、路由模式、活动层索引与 AU05 实时连接状态。
 	activeID := s.targetMgr.ActiveTargetID()
 	activeName := activeID
 	if a, ok := s.targetMgr.Get(activeID); ok {
@@ -452,13 +452,19 @@ func (s *StudioService) buildTraySummary() TraySummary {
 	status := s.targetMgr.GetStatus(activeID).Status
 	routingMode := s.targetMgr.RoutingMode()
 	activeLayer := s.actionEngine.ActiveLayer()
+	dev := s.au05Mgr.State()
+	transport := dev.ActiveTransport
+	if transport == "" && dev.Mode == au05.ModeVirtual {
+		transport = "virtual"
+	}
 
-	// Step 2: 持读锁提取自动跳转开关与格式化层名称列表。
+	// Step 2: 持读锁提取自动跳转、语音键跳窗开关及简短层名称列表。
 	s.mu.RLock()
 	autoJump := s.cfg.AutoJumpOnKey
+	pttJump := s.cfg.PTT.JumpToTargetApp
 	layerNames := make([]string, len(s.cfg.Layers))
 	for idx, l := range s.cfg.Layers {
-		layerNames[idx] = fmt.Sprintf("Layer %d: %s", idx+1, strings.TrimPrefix(l.Name, fmt.Sprintf("Layer %d: ", idx+1)))
+		layerNames[idx] = shortLayerDisplayName(l, idx)
 	}
 	s.mu.RUnlock()
 
@@ -470,6 +476,11 @@ func (s *StudioService) buildTraySummary() TraySummary {
 		AutoJumpOnKey:    autoJump,
 		ActiveLayer:      activeLayer,
 		LayerNames:       layerNames,
+		DeviceConnected:  dev.Connected,
+		DeviceOnline:     dev.DeviceOnline,
+		DeviceTransport:  transport,
+		BatteryLevel:     dev.BatteryPercent,
+		PTTJumpToTarget:  pttJump,
 	}
 }
 
